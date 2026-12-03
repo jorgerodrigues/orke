@@ -26,6 +26,8 @@ const usage = `usage: orke [-db path] issue create -title T -description D
        orke [-db path] log -actor NAME -body MARKDOWN ISSUE
        orke [-db path] status -actor NAME -status STATUS [-note TEXT] ISSUE
        orke guide
+       orke skill install [--agent NAME] [--json]
+       orke skill check [--agent NAME] [--json]
 
 Run orke guide for how an agent uses orke.
 `
@@ -67,6 +69,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprint(stdout, guideText)
 		return 0
+	}
+	if len(rest) >= 2 && rest[0] == "skill" {
+		return runSkill(rest[1], rest[2:], stdout, stderr)
 	}
 	var (
 		cmd  command
