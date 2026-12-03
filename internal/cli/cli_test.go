@@ -30,8 +30,7 @@ func TestRunOpensDatabase(t *testing.T) {
 }
 
 func TestRunOpensDefaultDatabase(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	config := isolatedConfigDir(t)
 	var stdout, stderr bytes.Buffer
 
 	code := Run(nil, &stdout, &stderr)
@@ -39,7 +38,7 @@ func TestRunOpensDefaultDatabase(t *testing.T) {
 		t.Fatalf("Run() = %d, stderr %s", code, stderr.String())
 	}
 
-	want := filepath.Join(dir, "orke", "orke.db")
+	want := filepath.Join(config, "orke", "orke.db")
 	if stdout.String() != want+"\n" {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
@@ -49,8 +48,7 @@ func TestRunOpensDefaultDatabase(t *testing.T) {
 }
 
 func TestRunHelpDoesNotCreateDatabase(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	config := isolatedConfigDir(t)
 	var stdout, stderr bytes.Buffer
 
 	code := Run([]string{"-h"}, &stdout, &stderr)
@@ -63,9 +61,22 @@ func TestRunHelpDoesNotCreateDatabase(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
-	if _, err := os.Stat(filepath.Join(dir, "orke", "orke.db")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(config, "orke", "orke.db")); !os.IsNotExist(err) {
 		t.Fatalf("help created a database: %v", err)
 	}
+}
+
+func isolatedConfigDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("AppData", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return config
 }
 
 func TestRunRejectsExtraArgument(t *testing.T) {

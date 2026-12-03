@@ -7,17 +7,29 @@ import (
 )
 
 func TestDefaultPath(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	config := isolatedConfigDir(t)
 
 	got, err := DefaultPath()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(dir, "orke", "orke.db")
+	want := filepath.Join(config, "orke", "orke.db")
 	if got != want {
 		t.Fatalf("DefaultPath() = %s, want %s", got, want)
 	}
+}
+
+func isolatedConfigDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("AppData", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return config
 }
 
 func TestOpenCreatesFile(t *testing.T) {
