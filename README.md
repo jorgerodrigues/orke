@@ -10,6 +10,13 @@ go build -o orke ./cmd/orke
 ./orke issue show 1
 ```
 
+Install the binary, then install the skill.
+
+```
+go install github.com/jorgerodrigues/orke/cmd/orke@latest
+orke skill install
+```
+
 The file defaults to `orke/orke.db` under the user config directory. `-db` selects another path and goes before the command.
 
 ## Issues
@@ -25,5 +32,6 @@ The file defaults to `orke/orke.db` under the user config directory. `-db` selec
 - `orke log -actor NAME -body MARKDOWN ISSUE` appends a log entry. The body is stored as given. When a lease runs out, the issue returns to Ready and the log stays.
 - `orke status -actor NAME -status STATUS [-note TEXT] ISSUE` sets Backlog, Ready, In Progress, Done, or Canceled. Done cannot be left. A note on cancel is optional and, when given, is a log entry.
 - `orke guide` prints Markdown an agent can follow. It covers when to use orke, how to choose and claim, the log, Done stays Done, and the commands. It does not open the database.
+- `orke skill install` writes the guide into each detected host skill directory and into `~/.agents/skills/orke`. It stamps the version and writes a marker. It refuses to replace a directory it did not write. `orke skill check` compares those files with the binary. `--agent NAME` selects one host. `--json` prints the results as JSON. The commands do not open the database or the network, and they do not write `AGENTS.md`.
 
 A usage error exits 2. That includes no command, an unknown command, a missing or blank field, and an id that is not an integer. A database error or an absent id exits 1.
