@@ -25,6 +25,9 @@ const usage = `usage: orke [-db path] issue create -title T -description D
        orke [-db path] release -actor NAME ISSUE
        orke [-db path] log -actor NAME -body MARKDOWN ISSUE
        orke [-db path] status -actor NAME -status STATUS [-note TEXT] ISSUE
+       orke guide
+
+Run orke guide for how an agent uses orke.
 `
 
 type command func(ctx context.Context, db *sql.DB) (string, error)
@@ -52,6 +55,19 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	rest := fs.Args()
+	if len(rest) >= 1 && rest[0] == "guide" {
+		gfs := flag.NewFlagSet("orke guide", flag.ContinueOnError)
+		gfs.SetOutput(stderr)
+		gfs.Usage = func() {
+			fmt.Fprint(stderr, usage)
+			gfs.PrintDefaults()
+		}
+		if code, ok := parseArgs(gfs, rest[1:], 0); !ok {
+			return code
+		}
+		fmt.Fprint(stdout, guideText)
+		return 0
+	}
 	var (
 		cmd  command
 		code int
