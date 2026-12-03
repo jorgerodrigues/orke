@@ -1,15 +1,67 @@
-// Package store opens the single SQLite file for one install.
 package store
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	_ "modernc.org/sqlite" // database/sql driver name "sqlite"
 )
+
+type Status string
+
+const (
+	Backlog    Status = "Backlog"
+	Ready      Status = "Ready"
+	InProgress Status = "In Progress"
+	Done       Status = "Done"
+	Canceled   Status = "Canceled"
+)
+
+type LogEntry struct {
+	Actor string
+	At    time.Time
+	Body  string
+}
+
+type Issue struct {
+	ID          int64
+	Title       string
+	Description string
+	Status      Status
+	Log         []LogEntry
+}
+
+var (
+	ErrRequired = errors.New("required")
+	ErrTitle    = errors.New("title must be one line")
+	ErrNotFound = errors.New("not found")
+)
+
+const schemaVersion = 1
+
+const createIssueTableSQL = `CREATE TABLE issue (
+	id INTEGER PRIMARY KEY,
+	title TEXT NOT NULL,
+	description TEXT NOT NULL,
+	status TEXT NOT NULL CHECK (status IN ('Backlog','Ready','In Progress','Done','Canceled'))
+)`
+
+const createLogEntryTableSQL = `CREATE TABLE log_entry (
+	id INTEGER PRIMARY KEY,
+	issue_id INTEGER NOT NULL REFERENCES issue(id),
+	actor TEXT NOT NULL,
+	at TEXT NOT NULL,
+	body TEXT NOT NULL
+)`
+
+const issueColumns = "id, title, description, status"
 
 // DefaultPath is the SQLite file for this install, under the user config directory.
 func DefaultPath() (string, error) {
@@ -20,8 +72,6 @@ func DefaultPath() (string, error) {
 	return filepath.Join(dir, "orke", "orke.db"), nil
 }
 
-// Open opens the SQLite file at path through database/sql, creating the file
-// and its parent directory when they are missing. The caller closes db.
 func Open(path string) (*sql.DB, error) {
 	if path == "" {
 		return nil, fmt.Errorf("database path is empty")
@@ -45,7 +95,46 @@ func Open(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("connect database: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return db, nil
+}
+
+func migrate(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin schema: %w", err)
+	}
+	defer tx.Rollback()
+
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+	switch {
+	case version == schemaVersion:
+		return nil
+	case version > schemaVersion:
+		return fmt.Errorf("schema version %d is newer than %d", version, schemaVersion)
+	case version != 0:
+		return fmt.Errorf("schema version %d is not supported", version)
+	}
+
+	if _, err := tx.Exec(createIssueTableSQL); err != nil {
+		return fmt.Errorf("create issue table: %w", err)
+	}
+	if _, err := tx.Exec(createLogEntryTableSQL); err != nil {
+		return fmt.Errorf("create log entry table: %w", err)
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit schema: %w", err)
+	}
+	return nil
 }
 
 func dsn(abs string) string {
@@ -57,6 +146,137 @@ func dsn(abs string) string {
 	q.Set("mode", "rwc")
 	q.Set("_foreign_keys", "1")
 	q.Set("_busy_timeout", "5000")
+	q.Set("_txlock", "immediate")
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+func CreateIssue(ctx context.Context, db *sql.DB, title, description string) (Issue, error) {
+	title = strings.TrimSpace(title)
+	switch {
+	case title == "":
+		return Issue{}, fmt.Errorf("title is %w", ErrRequired)
+	case strings.ContainsAny(title, "\r\n\t"):
+		return Issue{}, ErrTitle
+	case strings.TrimSpace(description) == "":
+		return Issue{}, fmt.Errorf("description is %w", ErrRequired)
+	}
+
+	issue := Issue{Title: title, Description: description, Status: Backlog}
+	res, err := db.ExecContext(ctx,
+		"INSERT INTO issue (title, description, status) VALUES (?, ?, ?)",
+		issue.Title, issue.Description, string(issue.Status))
+	if err != nil {
+		return Issue{}, fmt.Errorf("create issue: %w", err)
+	}
+	if issue.ID, err = res.LastInsertId(); err != nil {
+		return Issue{}, fmt.Errorf("create issue: %w", err)
+	}
+	return issue, nil
+}
+
+func ListIssues(ctx context.Context, db *sql.DB) ([]Issue, error) {
+	rows, err := db.QueryContext(ctx, "SELECT "+issueColumns+" FROM issue ORDER BY id")
+	if err != nil {
+		return nil, fmt.Errorf("list issues: %w", err)
+	}
+	defer rows.Close()
+
+	var issues []Issue
+	for rows.Next() {
+		issue, err := scanIssue(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list issues: %w", err)
+		}
+		issues = append(issues, issue)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list issues: %w", err)
+	}
+	return issues, nil
+}
+
+func GetIssue(ctx context.Context, db *sql.DB, id int64) (Issue, error) {
+	issue, err := scanIssue(db.QueryRowContext(ctx, "SELECT "+issueColumns+" FROM issue WHERE id = ?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Issue{}, fmt.Errorf("issue %d %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return Issue{}, fmt.Errorf("get issue %d: %w", id, err)
+	}
+	issue.Log, err = loadLog(ctx, db, issue.ID)
+	if err != nil {
+		return Issue{}, fmt.Errorf("get issue %d: %w", id, err)
+	}
+	return issue, nil
+}
+
+func AddLogEntry(ctx context.Context, db *sql.DB, issueID int64, actor string, at time.Time, body string) error {
+	if strings.TrimSpace(actor) == "" {
+		return fmt.Errorf("actor is %w", ErrRequired)
+	}
+	var one int
+	err := db.QueryRowContext(ctx, "SELECT 1 FROM issue WHERE id = ?", issueID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("issue %d %w", issueID, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("add log entry: %w", err)
+	}
+	_, err = db.ExecContext(ctx,
+		"INSERT INTO log_entry (issue_id, actor, at, body) VALUES (?, ?, ?, ?)",
+		issueID, actor, at.UTC().Format(time.RFC3339Nano), body)
+	if err != nil {
+		return fmt.Errorf("add log entry: %w", err)
+	}
+	return nil
+}
+
+func loadLog(ctx context.Context, db *sql.DB, issueID int64) ([]LogEntry, error) {
+	rows, err := db.QueryContext(ctx,
+		"SELECT actor, at, body FROM log_entry WHERE issue_id = ? ORDER BY id", issueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var entries []LogEntry
+	for rows.Next() {
+		var entry LogEntry
+		var at string
+		if err := rows.Scan(&entry.Actor, &at, &entry.Body); err != nil {
+			return nil, err
+		}
+		entry.At, err = time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return nil, fmt.Errorf("log time %q: %w", at, err)
+		}
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func scanIssue(row interface{ Scan(dest ...any) error }) (Issue, error) {
+	var issue Issue
+	var status string
+	if err := row.Scan(&issue.ID, &issue.Title, &issue.Description, &status); err != nil {
+		return Issue{}, err
+	}
+	parsed, err := parseStatus(status)
+	if err != nil {
+		return Issue{}, fmt.Errorf("issue %d: %w", issue.ID, err)
+	}
+	issue.Status = parsed
+	return issue, nil
+}
+
+func parseStatus(s string) (Status, error) {
+	switch status := Status(s); status {
+	case Backlog, Ready, InProgress, Done, Canceled:
+		return status, nil
+	}
+	return "", fmt.Errorf("unknown status %q", s)
 }

@@ -1,9 +1,14 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestDefaultPath(t *testing.T) {
@@ -62,8 +67,12 @@ func TestOpenCreatesFile(t *testing.T) {
 		t.Fatalf("busy_timeout = %d", busyTimeout)
 	}
 
-	if _, err := db.Exec("pragma user_version = 7"); err != nil {
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
+	}
+	if version != 1 {
+		t.Fatalf("user_version = %d", version)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -75,12 +84,11 @@ func TestOpenCreatesFile(t *testing.T) {
 	}
 	defer reopened.Close()
 
-	var version int
-	if err := reopened.QueryRow("pragma user_version").Scan(&version); err != nil {
+	if err := reopened.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 7 {
-		t.Fatalf("user_version = %d", version)
+	if version != 1 {
+		t.Fatalf("user_version after reopen = %d", version)
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
@@ -107,5 +115,352 @@ func TestOpenPathWithSpace(t *testing.T) {
 func TestOpenEmptyPath(t *testing.T) {
 	if _, err := Open(""); err == nil {
 		t.Fatal("Open(empty) succeeded")
+	}
+}
+
+func openTemp(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := Open(filepath.Join(t.TempDir(), "orke.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func TestCreateIssue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := CreateIssue(t.Context(), db, "  Fix login  ", "\n  # Steps\n\n1. open\n2. click  \n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Issue{ID: 1, Title: "Fix login", Description: "\n  # Steps\n\n1. open\n2. click  \n", Status: Backlog}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("CreateIssue() = %+v, want %+v", got, want)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	stored, err := GetIssue(t.Context(), reopened, got.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stored, want) {
+		t.Fatalf("GetIssue() after reopen = %+v, want %+v", stored, want)
+	}
+}
+
+func TestCreateIssueKeepsIndentedDescription(t *testing.T) {
+	db := openTemp(t)
+	description := "    go test ./...\n"
+
+	got, err := CreateIssue(t.Context(), db, "title", description)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Description != description {
+		t.Fatalf("Description = %q, want %q", got.Description, description)
+	}
+	stored, err := GetIssue(t.Context(), db, got.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Description != description {
+		t.Fatalf("stored Description = %q, want %q", stored.Description, description)
+	}
+	if _, err := CreateIssue(t.Context(), db, "title", " \n\t "); !errors.Is(err, ErrRequired) {
+		t.Fatalf("blank description error = %v, want ErrRequired", err)
+	}
+}
+
+func TestCreateIssueRejectsBlankOrMultilineFields(t *testing.T) {
+	db := openTemp(t)
+	cases := []struct {
+		name, title, description string
+		want                     error
+	}{
+		{"empty title", "", "body", ErrRequired},
+		{"blank title", " \t ", "body", ErrRequired},
+		{"title with newline", "first\nsecond", "body", ErrTitle},
+		{"title with tab", "first\tsecond", "body", ErrTitle},
+		{"title with carriage return", "first\rsecond", "body", ErrTitle},
+		{"empty description", "title", "", ErrRequired},
+		{"blank description", "title", " \n\t ", ErrRequired},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := CreateIssue(t.Context(), db, tc.title, tc.description); !errors.Is(err, tc.want) {
+				t.Fatalf("CreateIssue(%q, %q) error = %v, want %v", tc.title, tc.description, err, tc.want)
+			}
+		})
+	}
+	issues, err := ListIssues(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(issues) != 0 {
+		t.Fatalf("rejected issues were stored: %+v", issues)
+	}
+
+	created, err := CreateIssue(t.Context(), db, "one line", "first\nsecond")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Title != "one line" || created.Description != "first\nsecond" {
+		t.Fatalf("CreateIssue() = %+v", created)
+	}
+}
+
+func TestListIssues(t *testing.T) {
+	db := openTemp(t)
+
+	empty, err := ListIssues(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("ListIssues() on a new database = %+v", empty)
+	}
+
+	var created []Issue
+	for _, title := range []string{"first", "second", "third"} {
+		issue, err := CreateIssue(t.Context(), db, title, title+" body")
+		if err != nil {
+			t.Fatal(err)
+		}
+		created = append(created, issue)
+	}
+	got, err := ListIssues(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, created) {
+		t.Fatalf("ListIssues() = %+v, want %+v", got, created)
+	}
+}
+
+func TestGetIssueNotFound(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateIssue(t.Context(), db, "title", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := GetIssue(t.Context(), db, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, created) {
+		t.Fatalf("GetIssue() = %+v, want %+v", got, created)
+	}
+
+	if _, err := GetIssue(t.Context(), db, created.ID+1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetIssue(absent) error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestReadRejectsUnknownStatus(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateIssue(t.Context(), db, "title", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, status := range []Status{Backlog, Ready, InProgress, Done, Canceled} {
+		if _, err := db.Exec("UPDATE issue SET status = ? WHERE id = ?", string(status), created.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, err := GetIssue(t.Context(), db, created.ID)
+		if err != nil {
+			t.Fatalf("GetIssue() with status %q: %v", status, err)
+		}
+		if got.Status != status {
+			t.Fatalf("GetIssue().Status = %q, want %q", got.Status, status)
+		}
+	}
+
+	if _, err := db.Exec("PRAGMA ignore_check_constraints = ON"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE issue SET status = 'Blocked' WHERE id = ?", created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetIssue(t.Context(), db, created.ID); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetIssue() with status Blocked error = %v, want a status error", err)
+	}
+	if _, err := ListIssues(t.Context(), db); err == nil {
+		t.Fatal("ListIssues() with status Blocked succeeded")
+	}
+}
+
+func TestSchemaV1(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 1 {
+		t.Fatalf("user_version = %d", version)
+	}
+	var tables []string
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('issue', 'log_entry') ORDER BY name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	if !reflect.DeepEqual(tables, []string{"issue", "log_entry"}) {
+		t.Fatalf("tables = %v", tables)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err := reopened.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 1 {
+		t.Fatalf("user_version after reopen = %d", version)
+	}
+}
+
+func TestLogEntries(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateIssue(t.Context(), db, "title", "    go test ./...\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(created.Log) != 0 {
+		t.Fatalf("new issue log = %+v", created.Log)
+	}
+	stored, err := GetIssue(t.Context(), db, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Log) != 0 {
+		t.Fatalf("stored log = %+v", stored.Log)
+	}
+	if stored.Description != "    go test ./...\n" {
+		t.Fatalf("Description = %q", stored.Description)
+	}
+
+	later := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	earlier := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	if err := AddLogEntry(t.Context(), db, created.ID, "ada", later, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddLogEntry(t.Context(), db, created.ID, "bea", earlier, "    go test ./...\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddLogEntry(t.Context(), db, created.ID, "  ", earlier, "nope"); !errors.Is(err, ErrRequired) {
+		t.Fatalf("blank actor error = %v", err)
+	}
+
+	stored, err = GetIssue(t.Context(), db, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []LogEntry{
+		{Actor: "ada", At: later, Body: "second"},
+		{Actor: "bea", At: earlier, Body: "    go test ./...\n"},
+	}
+	if !reflect.DeepEqual(stored.Log, want) {
+		t.Fatalf("log = %+v, want %+v", stored.Log, want)
+	}
+}
+
+func TestLogEntriesFollowInsertID(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateIssue(t.Context(), db, "title", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// RFC3339Nano drops trailing zeros, so ".99Z" sorts before ".9Z" as text.
+	first := time.Date(2026, 12, 3, 8, 0, 0, 900000000, time.UTC)
+	second := time.Date(2026, 12, 3, 8, 0, 0, 990000000, time.UTC)
+	if err := AddLogEntry(t.Context(), db, created.ID, "ada", first, "nine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddLogEntry(t.Context(), db, created.ID, "bea", second, "ninety-nine"); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := GetIssue(t.Context(), db, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Log) != 2 || stored.Log[0].Body != "nine" || stored.Log[1].Body != "ninety-nine" {
+		t.Fatalf("log = %+v", stored.Log)
+	}
+}
+
+func TestConcurrentFirstOpen(t *testing.T) {
+	for attempt := range 40 {
+		path := filepath.Join(t.TempDir(), "orke.db")
+		const n = 16
+		var wg sync.WaitGroup
+		errs := make(chan error, n)
+		start := make(chan struct{})
+		for range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				db, err := Open(path)
+				if err != nil {
+					errs <- err
+					return
+				}
+				defer db.Close()
+				var version int
+				if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+					errs <- err
+					return
+				}
+				if version != 1 {
+					errs <- errors.New("user_version is not 1")
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		var failed bool
+		for err := range errs {
+			t.Error(err)
+			failed = true
+		}
+		if failed {
+			t.Fatalf("attempt %d", attempt)
+		}
 	}
 }
