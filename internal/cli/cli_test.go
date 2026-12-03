@@ -160,7 +160,7 @@ func TestRunIssueCreateListShow(t *testing.T) {
 		{[]string{"issue", "create", "-title", "  Fix login  ", "-description", "# Steps\n\n1. open\n2. click\n"}, "1\n"},
 		{[]string{"issue", "create", "-title", "Second", "-description", "Plain text."}, "2\n"},
 		{[]string{"issue", "list"}, "1\tBacklog\tFix login\n2\tBacklog\tSecond\n"},
-		{[]string{"issue", "show", "1"}, "id: 1\nstatus: Backlog\ntitle: Fix login\ndescription:\n# Steps\n\n1. open\n2. click\nlog:\n\n"},
+		{[]string{"issue", "show", "1"}, "id: 1\nstatus: Backlog\ntitle: Fix login\ndescription:\n# Steps\n\n1. open\n2. click\n\nlog:\n\n"},
 		{[]string{"issue", "show", "2"}, "id: 2\nstatus: Backlog\ntitle: Second\ndescription:\nPlain text.\nlog:\n\n"},
 	}
 	for _, step := range steps {

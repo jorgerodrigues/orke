@@ -134,7 +134,7 @@ func TestCreateIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Issue{ID: 1, Title: "Fix login", Description: "# Steps\n\n1. open\n2. click", Status: Backlog, Log: ""}
+	want := Issue{ID: 1, Title: "Fix login", Description: "\n  # Steps\n\n1. open\n2. click  \n", Status: Backlog, Log: ""}
 	if got != want {
 		t.Fatalf("CreateIssue() = %+v, want %+v", got, want)
 	}
@@ -153,6 +153,29 @@ func TestCreateIssue(t *testing.T) {
 	}
 	if stored != want {
 		t.Fatalf("GetIssue() after reopen = %+v, want %+v", stored, want)
+	}
+}
+
+func TestCreateIssueKeepsIndentedDescription(t *testing.T) {
+	db := openTemp(t)
+	description := "    go test ./...\n"
+
+	got, err := CreateIssue(t.Context(), db, "title", description)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Description != description {
+		t.Fatalf("Description = %q, want %q", got.Description, description)
+	}
+	stored, err := GetIssue(t.Context(), db, got.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Description != description {
+		t.Fatalf("stored Description = %q, want %q", stored.Description, description)
+	}
+	if _, err := CreateIssue(t.Context(), db, "title", " \n\t "); !errors.Is(err, ErrRequired) {
+		t.Fatalf("blank description error = %v, want ErrRequired", err)
 	}
 }
 
