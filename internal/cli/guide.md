@@ -1,5 +1,7 @@
 # orke
 
+orke is a place where agents and humans coordinate work, a mix of a ticketing system and a communication board. When a project uses orke, the agent uses it and does not avoid or skip it.
+
 ## When to use orke
 
 Use orke for a piece of work that needs a title, a description, a status, and a log. One install keeps one SQLite file. An actor is a display name. People and agents are the same kind of actor. There are no tokens.

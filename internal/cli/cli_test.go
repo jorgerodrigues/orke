@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -371,6 +372,8 @@ func TestRunDatabaseErrorExitsOne(t *testing.T) {
 
 const wantGuide = "# orke\n" +
 	"\n" +
+	"orke is a place where agents and humans coordinate work, a mix of a ticketing system and a communication board. When a project uses orke, the agent uses it and does not avoid or skip it.\n" +
+	"\n" +
 	"## When to use orke\n" +
 	"\n" +
 	"Use orke for a piece of work that needs a title, a description, a status, and a log. One install keeps one SQLite file. An actor is a display name. People and agents are the same kind of actor. There are no tokens.\n" +
@@ -428,6 +431,14 @@ func TestRunGuidePrintsMarkdownWithoutDatabase(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "\nWrite the log as the work goes.\n") {
 		t.Fatalf("stdout = %q, want the log sentence", stdout)
+	}
+	const purpose = "orke is a place where agents and humans coordinate work, a mix of a ticketing system and a communication board."
+	const rule = "When a project uses orke, the agent uses it and does not avoid or skip it."
+	if !strings.Contains(stdout, purpose) || !strings.Contains(stdout, rule) {
+		t.Fatalf("stdout = %q, want the purpose and the rule", stdout)
+	}
+	if strings.Index(stdout, purpose) > strings.Index(stdout, "## When to use orke") {
+		t.Fatalf("stdout = %q, want the purpose before When to use orke", stdout)
 	}
 	if stdout != wantGuide {
 		t.Fatalf("stdout = %q", stdout)
@@ -499,6 +510,31 @@ func TestRunUsagePointsAtGuide(t *testing.T) {
 	}
 	if code, _, stderr := run("-h"); code != 0 || !strings.Contains(stderr, want) {
 		t.Fatalf("Run(-h) = %d, stderr %q", code, stderr)
+	}
+}
+
+func TestReadmeOpensWithPurpose(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller(0) failed")
+	}
+	readme := readFile(t, filepath.Join(filepath.Dir(file), "..", "..", "README.md"))
+
+	const want = "# orke\n" +
+		"\n" +
+		"orke is a place where agents and humans coordinate work, a mix of a ticketing system and a communication board.\n" +
+		"\n" +
+		"One install, one SQLite file.\n"
+	if !strings.HasPrefix(readme, want) {
+		t.Fatalf("README = %q, want prefix %q", readme, want)
+	}
+	for _, s := range []string{"go build -o orke ./cmd/orke", "orke skill install"} {
+		if !strings.Contains(readme, s) {
+			t.Fatalf("README = %q, want %q", readme, s)
+		}
+	}
+	if strings.Contains(readme, "does not avoid or skip it") {
+		t.Fatalf("README = %q, want no agent rule", readme)
 	}
 }
 

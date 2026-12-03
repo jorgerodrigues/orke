@@ -1,5 +1,7 @@
 # orke
 
+orke is a place where agents and humans coordinate work, a mix of a ticketing system and a communication board.
+
 One install, one SQLite file.
 
 ```
