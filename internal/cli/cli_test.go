@@ -287,6 +287,54 @@ func TestRunProjectCreateAndAttach(t *testing.T) {
 	}
 }
 
+func TestRunClaimRenewReleaseAndLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, _, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "stuck"); code != 0 {
+		t.Fatalf("create = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "issue", "create", "-title", "Window", "-description", "draft"); code != 0 {
+		t.Fatalf("create window = %d, stderr %s", code, stderr)
+	}
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET status = 'Ready'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _, stderr := run("-db", path, "claim", "-actor", "Ada", "Door"); code != 0 {
+		t.Fatalf("claim door = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "claim", "-actor", "Ada", "2"); code != 0 {
+		t.Fatalf("claim window = %d, stderr %s", code, stderr)
+	}
+	code, stdout, stderr := run("-db", path, "issue", "show", "1")
+	if code != 0 || !strings.Contains(stdout, "status: In Progress\n") || !strings.Contains(stdout, "lease: Ada ") {
+		t.Fatalf("show claim = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, _, stderr := run("-db", path, "renew", "-actor", "Ada", "Door"); code != 0 {
+		t.Fatalf("renew = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "log", "-actor", "Bea", "-body", "    go test ./...\n", "Door"); code != 0 {
+		t.Fatalf("log = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "release", "-actor", "Bea", "1"); code != 0 {
+		t.Fatalf("release = %d, stderr %s", code, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "Door")
+	if code != 2 {
+		t.Fatalf("show by title = %d, stderr %s", code, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "1")
+	if code != 0 || !strings.Contains(stdout, "status: Ready\n") || strings.Contains(stdout, "lease:") || !strings.Contains(stdout, "    go test ./...\n") {
+		t.Fatalf("show release = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+}
+
 func TestRunDatabaseErrorExitsOne(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file")
