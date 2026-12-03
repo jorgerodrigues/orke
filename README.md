@@ -4,6 +4,7 @@ One install, one SQLite file.
 
 ```
 go build -o orke ./cmd/orke
+./orke guide
 ./orke issue create -title "Fix login" -description "The form rejects valid passwords."
 ./orke issue list
 ./orke issue show 1
@@ -23,5 +24,6 @@ The file defaults to `orke/orke.db` under the user config directory. `-db` selec
 - `orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it.
 - `orke log -actor NAME -body MARKDOWN ISSUE` appends a log entry. The body is stored as given. When a lease runs out, the issue returns to Ready and the log stays.
 - `orke status -actor NAME -status STATUS [-note TEXT] ISSUE` sets Backlog, Ready, In Progress, Done, or Canceled. Done cannot be left. A note on cancel is optional and, when given, is a log entry.
+- `orke guide` prints Markdown an agent can follow. It covers when to use orke, how to choose and claim, the log, Done stays Done, and the commands. It does not open the database.
 
 A usage error exits 2. That includes no command, an unknown command, a missing or blank field, and an id that is not an integer. A database error or an absent id exits 1.
