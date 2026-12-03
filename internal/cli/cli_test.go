@@ -8,39 +8,65 @@ import (
 	"testing"
 )
 
+func run(args ...string) (code int, stdout, stderr string) {
+	var out, errOut bytes.Buffer
+	code = Run(args, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
 func TestRunOpensDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orke.db")
-	var stdout, stderr bytes.Buffer
 
-	code := Run([]string{"-db", path}, &stdout, &stderr)
+	code, stdout, stderr := run("-db", path)
+	if code != 2 {
+		t.Fatalf("Run(-db) = %d, stderr %s", code, stderr)
+	}
+	if !strings.Contains(stderr, "usage: orke [-db path]") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("no command created a database: %v", err)
+	}
+
+	code, stdout, stderr = run("-db", path, "issue", "list")
 	if code != 0 {
-		t.Fatalf("Run() = %d, stderr %s", code, stderr.String())
+		t.Fatalf("Run(-db issue list) = %d, stderr %s", code, stderr)
 	}
-
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		t.Fatal(err)
+	if stdout != "" {
+		t.Fatalf("stdout = %q", stdout)
 	}
-	if stdout.String() != abs+"\n" {
-		t.Fatalf("stdout = %q", stdout.String())
-	}
-	if _, err := os.Stat(abs); err != nil {
+	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestRunOpensDefaultDatabase(t *testing.T) {
 	config := isolatedConfigDir(t)
-	var stdout, stderr bytes.Buffer
+	want := filepath.Join(config, "orke", "orke.db")
 
-	code := Run(nil, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("Run() = %d, stderr %s", code, stderr.String())
+	code, stdout, stderr := run()
+	if code != 2 {
+		t.Fatalf("Run() = %d, stderr %s", code, stderr)
+	}
+	if !strings.Contains(stderr, "usage: orke [-db path]") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if _, err := os.Stat(want); !os.IsNotExist(err) {
+		t.Fatalf("no command created a database: %v", err)
 	}
 
-	want := filepath.Join(config, "orke", "orke.db")
-	if stdout.String() != want+"\n" {
-		t.Fatalf("stdout = %q", stdout.String())
+	code, stdout, stderr = run("issue", "list")
+	if code != 0 {
+		t.Fatalf("Run(issue list) = %d, stderr %s", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q", stdout)
 	}
 	if _, err := os.Stat(want); err != nil {
 		t.Fatal(err)
@@ -79,21 +105,143 @@ func isolatedConfigDir(t *testing.T) string {
 	return config
 }
 
-func TestRunRejectsExtraArgument(t *testing.T) {
+func TestRunRejectsUsageWithoutCreatingDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orke.db")
-	var stdout, stderr bytes.Buffer
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unknown command", []string{"extra"}, `unknown command "extra"`},
+		{"issue alone", []string{"issue"}, "usage: orke [-db path]"},
+		{"unknown issue command", []string{"issue", "close"}, `unknown command "issue close"`},
+		{"unknown flag", []string{"issue", "create", "-title", "t", "-description", "d", "-project", "p"}, "-project"},
+		{"create extra argument", []string{"issue", "create", "-title", "t", "-description", "d", "extra"}, `unexpected argument "extra"`},
+		{"list extra argument", []string{"issue", "list", "extra"}, `unexpected argument "extra"`},
+		{"show missing id", []string{"issue", "show"}, "missing issue id"},
+		{"show extra argument", []string{"issue", "show", "1", "2"}, `unexpected argument "2"`},
+		{"show word id", []string{"issue", "show", "one"}, `issue id "one" is not an integer`},
+		{"show fractional id", []string{"issue", "show", "1.5"}, `issue id "1.5" is not an integer`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := run(append([]string{"-db", path}, tc.args...)...)
+			if code != 2 {
+				t.Fatalf("Run(%q) = %d, stderr %s", tc.args, code, stderr)
+			}
+			if !strings.Contains(stderr, tc.want) {
+				t.Fatalf("stderr = %q, want %q", stderr, tc.want)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q", stdout)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("rejected usage created a database: %v", err)
+			}
+		})
+	}
 
-	code := Run([]string{"-db", path, "extra"}, &stdout, &stderr)
-	if code != 2 {
-		t.Fatalf("Run() = %d, stderr %s", code, stderr.String())
+	if code, _, stderr := run("-db", path, "issue", "list"); code != 0 {
+		t.Fatalf("Run(issue list) = %d, stderr %s", code, stderr)
 	}
-	if !strings.Contains(stderr.String(), `unexpected argument "extra"`) {
-		t.Fatalf("stderr = %q", stderr.String())
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
 	}
-	if stdout.Len() != 0 {
-		t.Fatalf("stdout = %q", stdout.String())
+}
+
+func TestRunIssueCreateListShow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+
+	steps := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"issue", "list"}, ""},
+		{[]string{"issue", "create", "-title", "  Fix login  ", "-description", "# Steps\n\n1. open\n2. click\n"}, "1\n"},
+		{[]string{"issue", "create", "-title", "Second", "-description", "Plain text."}, "2\n"},
+		{[]string{"issue", "list"}, "1\tBacklog\tFix login\n2\tBacklog\tSecond\n"},
+		{[]string{"issue", "show", "1"}, "id: 1\nstatus: Backlog\ntitle: Fix login\ndescription:\n# Steps\n\n1. open\n2. click\nlog:\n\n"},
+		{[]string{"issue", "show", "2"}, "id: 2\nstatus: Backlog\ntitle: Second\ndescription:\nPlain text.\nlog:\n\n"},
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("rejected argument created a database: %v", err)
+	for _, step := range steps {
+		code, stdout, stderr := run(append([]string{"-db", path}, step.args...)...)
+		if code != 0 {
+			t.Fatalf("Run(%q) = %d, stderr %s", step.args, code, stderr)
+		}
+		if stdout != step.want {
+			t.Fatalf("Run(%q) stdout = %q, want %q", step.args, stdout, step.want)
+		}
+	}
+}
+
+func TestRunIssueCreateRejectsBlankFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"missing title", []string{"-description", "body"}},
+		{"missing description", []string{"-title", "title"}},
+		{"blank title", []string{"-title", "   ", "-description", "body"}},
+		{"blank description", []string{"-title", "title", "-description", "\n \t"}},
+		{"title with newline", []string{"-title", "first\nsecond", "-description", "body"}},
+		{"title with tab", []string{"-title", "first\tsecond", "-description", "body"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := run(append([]string{"-db", path, "issue", "create"}, tc.args...)...)
+			if code != 2 {
+				t.Fatalf("Run(%q) = %d, stderr %s", tc.args, code, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q", stdout)
+			}
+		})
+	}
+
+	if code, stdout, stderr := run("-db", path, "issue", "list"); code != 0 || stdout != "" {
+		t.Fatalf("Run(issue list) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "issue", "create", "-title", "title", "-description", "body"); code != 0 || stdout != "1\n" {
+		t.Fatalf("Run(issue create) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+}
+
+func TestRunIssueShowNotFound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, _, stderr := run("-db", path, "issue", "create", "-title", "title", "-description", "body"); code != 0 {
+		t.Fatalf("Run(issue create) = %d, stderr %s", code, stderr)
+	}
+
+	code, stdout, stderr := run("-db", path, "issue", "show", "2")
+	if code != 1 {
+		t.Fatalf("Run(issue show 2) = %d, stderr %s", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q", stdout)
+	}
+
+	if code, stdout, stderr := run("-db", path, "issue", "show", "1"); code != 0 || !strings.HasPrefix(stdout, "id: 1\n") {
+		t.Fatalf("Run(issue show 1) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+}
+
+func TestRunDatabaseErrorExitsOne(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := run("-db", filepath.Join(file, "orke.db"), "issue", "list")
+	if code != 1 {
+		t.Fatalf("Run(issue list) under a file = %d, stderr %s", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q", stdout)
+	}
+
+	if code, _, stderr := run("-db", filepath.Join(dir, "orke.db"), "issue", "list"); code != 0 {
+		t.Fatalf("Run(issue list) = %d, stderr %s", code, stderr)
 	}
 }
