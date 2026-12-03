@@ -491,8 +491,8 @@ func Renew(ctx context.Context, db *sql.DB, ref, actor string, now time.Time) (I
 	res, err := db.ExecContext(ctx, `
 		UPDATE issue
 		SET lease_until = ?
-		WHERE id = ? AND lease_actor = ? AND lease_until IS NOT NULL AND lease_until > ?`,
-		until.UnixNano(), id, actor, now.UTC().UnixNano())
+		WHERE id = ? AND status = ? AND lease_actor = ? AND lease_until IS NOT NULL AND lease_until > ?`,
+		until.UnixNano(), id, string(InProgress), actor, now.UTC().UnixNano())
 	if err != nil {
 		return Issue{}, fmt.Errorf("renew issue: %w", err)
 	}
@@ -527,8 +527,8 @@ func Release(ctx context.Context, db *sql.DB, ref, actor string, now time.Time) 
 	res, err := db.ExecContext(ctx, `
 		UPDATE issue
 		SET status = ?, lease_actor = NULL, lease_until = NULL
-		WHERE id = ? AND lease_actor IS NOT NULL`,
-		string(Ready), id)
+		WHERE id = ? AND status = ? AND lease_actor IS NOT NULL`,
+		string(Ready), id, string(InProgress))
 	if err != nil {
 		return Issue{}, fmt.Errorf("release issue: %w", err)
 	}
@@ -552,11 +552,19 @@ func SetStatus(ctx context.Context, db *sql.DB, ref, actor, next, note string, a
 		return Issue{}, err
 	}
 	var res sql.Result
-	if status == Done {
-		res, err = db.ExecContext(ctx, "UPDATE issue SET status = ? WHERE id = ?", string(status), id)
-	} else {
+	if status == InProgress {
 		res, err = db.ExecContext(ctx,
 			"UPDATE issue SET status = ? WHERE id = ? AND status != ?",
+			string(status), id, string(Done))
+	} else if status == Done {
+		res, err = db.ExecContext(ctx,
+			"UPDATE issue SET status = ?, lease_actor = NULL, lease_until = NULL WHERE id = ?",
+			string(status), id)
+	} else {
+		res, err = db.ExecContext(ctx, `
+			UPDATE issue
+			SET status = ?, lease_actor = NULL, lease_until = NULL
+			WHERE id = ? AND status != ?`,
 			string(status), id, string(Done))
 	}
 	if err != nil {

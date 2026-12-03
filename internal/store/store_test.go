@@ -628,6 +628,35 @@ func TestLeaseAndLog(t *testing.T) {
 	}
 }
 
+func TestDoneReleaseKeepsDone(t *testing.T) {
+	db := openTemp(t)
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	issue, err := CreateIssue(t.Context(), db, "Door", "stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET status = ? WHERE id = ?`, string(Ready), issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(t.Context(), db, "1", "Ada", now); err != nil {
+		t.Fatal(err)
+	}
+	done, err := SetStatus(t.Context(), db, "1", "Ada", string(Done), "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != Done {
+		t.Fatalf("status after Done = %s", done.Status)
+	}
+	released, err := Release(t.Context(), db, "1", "Bea", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released.Status != Done || released.Lease != nil {
+		t.Fatalf("after release status = %s lease = %v", released.Status, released.Lease)
+	}
+}
+
 func TestReleaseKeepsDoneAndBacklog(t *testing.T) {
 	db := openTemp(t)
 	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
