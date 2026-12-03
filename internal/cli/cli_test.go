@@ -254,6 +254,39 @@ func TestRunIssueShowPrintsLogEntries(t *testing.T) {
 	}
 }
 
+func TestRunProjectCreateAndAttach(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, stdout, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "  stuck  "); code != 0 || stdout != "1\n" {
+		t.Fatalf("issue create = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "project", "create", "-name", "  Lobby  ", "-lead", " Ada ", "-repo", " https://example.test/orke "); code != 0 || stdout != "1\n" {
+		t.Fatalf("project create = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "issue", "attach", "-project", "1", "1"); code != 0 || stdout != "" {
+		t.Fatalf("attach = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	code, stdout, stderr := run("-db", path, "issue", "show", "1")
+	if code != 0 || !strings.Contains(stdout, "project: 1\n") || !strings.Contains(stdout, "description:\n  stuck  \n") {
+		t.Fatalf("show = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "project", "create", "-name", "Yard"); code != 0 || stdout != "2\n" {
+		t.Fatalf("second project = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, _, stderr := run("-db", path, "issue", "attach", "-project", "2", "1"); code != 0 {
+		t.Fatalf("move = %d, stderr %s", code, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "1")
+	if code != 0 || !strings.Contains(stdout, "project: 2\n") || strings.Contains(stdout, "project: 1\n") {
+		t.Fatalf("moved show = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, _, _ := run("-db", path, "issue", "attach", "-project", "1", "9"); code != 1 {
+		t.Fatalf("missing issue attach = %d", code)
+	}
+	if code, _, stderr := run("-db", path, "project", "create"); code != 2 {
+		t.Fatalf("blank project = %d, stderr %s", code, stderr)
+	}
+}
+
 func TestRunDatabaseErrorExitsOne(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file")

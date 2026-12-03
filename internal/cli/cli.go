@@ -18,6 +18,8 @@ import (
 const usage = `usage: orke [-db path] issue create -title T -description D
        orke [-db path] issue list
        orke [-db path] issue show ID
+       orke [-db path] issue attach -project PROJECT ID
+       orke [-db path] project create -name NAME [-lead LEAD] [-repo URL]
 `
 
 type command func(ctx context.Context, db *sql.DB) (string, error)
@@ -45,14 +47,23 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	rest := fs.Args()
-	if len(rest) > 0 && rest[0] != "issue" {
-		fmt.Fprintf(stderr, "unknown command %q\n", rest[0])
-	}
-	if len(rest) < 2 || rest[0] != "issue" {
+	var (
+		cmd  command
+		code int
+		ok   bool
+	)
+	switch {
+	case len(rest) >= 2 && rest[0] == "issue":
+		cmd, code, ok = parseIssue(rest[1], rest[2:], stderr)
+	case len(rest) >= 2 && rest[0] == "project":
+		cmd, code, ok = parseProject(rest[1], rest[2:], stderr)
+	default:
+		if len(rest) > 0 {
+			fmt.Fprintf(stderr, "unknown command %q\n", rest[0])
+		}
 		fs.Usage()
 		return 2
 	}
-	cmd, code, ok := parseIssue(rest[1], rest[2:], stderr)
 	if !ok {
 		return code
 	}
@@ -82,7 +93,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		if errors.Is(err, store.ErrRequired) || errors.Is(err, store.ErrTitle) {
+		if errors.Is(err, store.ErrRequired) || errors.Is(err, store.ErrTitle) || errors.Is(err, store.ErrName) {
 			return 2
 		}
 		return 1
@@ -145,14 +156,73 @@ func parseIssue(name string, args []string, stderr io.Writer) (command, int, boo
 			if err != nil {
 				return "", err
 			}
-			return fmt.Sprintf("id: %d\nstatus: %s\ntitle: %s\ndescription:\n%s\nlog:\n%s\n",
-				issue.ID, issue.Status, issue.Title, issue.Description, formatLog(issue.Log)), nil
+			return fmt.Sprintf("id: %d\nstatus: %s\ntitle: %s\n%sdescription:\n%s\nlog:\n%s\n",
+				issue.ID, issue.Status, issue.Title, formatProject(issue.ProjectID), issue.Description, formatLog(issue.Log)), nil
+		}, 0, true
+
+	case "attach":
+		project := fs.Int64("project", 0, "project id")
+		if code, ok := parseArgs(fs, args, 1); !ok {
+			return nil, code, false
+		}
+		id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
+		if err != nil {
+			fmt.Fprintf(stderr, "issue id %q is not an integer\n", fs.Arg(0))
+			fs.Usage()
+			return nil, 2, false
+		}
+		if *project == 0 {
+			fmt.Fprintln(stderr, "missing project id")
+			fs.Usage()
+			return nil, 2, false
+		}
+		projectID := *project
+		return func(ctx context.Context, db *sql.DB) (string, error) {
+			if err := store.AttachIssue(ctx, db, id, projectID); err != nil {
+				return "", err
+			}
+			return "", nil
 		}, 0, true
 	}
 
 	fmt.Fprintf(stderr, "unknown command %q\n", "issue "+name)
 	fs.Usage()
 	return nil, 2, false
+}
+
+func parseProject(name string, args []string, stderr io.Writer) (command, int, bool) {
+	fs := flag.NewFlagSet("orke project "+name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, usage)
+		fs.PrintDefaults()
+	}
+	switch name {
+	case "create":
+		nameFlag := fs.String("name", "", "project name")
+		lead := fs.String("lead", "", "optional lead")
+		repo := fs.String("repo", "", "optional repository URL")
+		if code, ok := parseArgs(fs, args, 0); !ok {
+			return nil, code, false
+		}
+		return func(ctx context.Context, db *sql.DB) (string, error) {
+			project, err := store.CreateProject(ctx, db, *nameFlag, *lead, *repo)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%d\n", project.ID), nil
+		}, 0, true
+	}
+	fmt.Fprintf(stderr, "unknown command %q\n", "project "+name)
+	fs.Usage()
+	return nil, 2, false
+}
+
+func formatProject(id *int64) string {
+	if id == nil {
+		return ""
+	}
+	return fmt.Sprintf("project: %d\n", *id)
 }
 
 func formatLog(entries []store.LogEntry) string {

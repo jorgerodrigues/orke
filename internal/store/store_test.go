@@ -71,7 +71,7 @@ func TestOpenCreatesFile(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 {
+	if version != 2 {
 		t.Fatalf("user_version = %d", version)
 	}
 	if err := db.Close(); err != nil {
@@ -87,7 +87,7 @@ func TestOpenCreatesFile(t *testing.T) {
 	if err := reopened.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 {
+	if version != 2 {
 		t.Fatalf("user_version after reopen = %d", version)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -315,11 +315,11 @@ func TestSchemaV1(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 {
+	if version != 2 {
 		t.Fatalf("user_version = %d", version)
 	}
 	var tables []string
-	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('issue', 'log_entry') ORDER BY name`)
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('issue', 'log_entry', 'project') ORDER BY name`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestSchemaV1(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows.Close()
-	if !reflect.DeepEqual(tables, []string{"issue", "log_entry"}) {
+	if !reflect.DeepEqual(tables, []string{"issue", "log_entry", "project"}) {
 		t.Fatalf("tables = %v", tables)
 	}
 	if err := db.Close(); err != nil {
@@ -349,7 +349,7 @@ func TestSchemaV1(t *testing.T) {
 	if err := reopened.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 {
+	if version != 2 {
 		t.Fatalf("user_version after reopen = %d", version)
 	}
 }
@@ -423,6 +423,122 @@ func TestLogEntriesFollowInsertID(t *testing.T) {
 	}
 }
 
+func TestProjectCreateAndAttach(t *testing.T) {
+	db := openTemp(t)
+	if _, err := CreateProject(t.Context(), db, "  ", "", ""); !errors.Is(err, ErrRequired) {
+		t.Fatalf("blank name error = %v", err)
+	}
+	if _, err := CreateProject(t.Context(), db, "two\nlines", "", ""); !errors.Is(err, ErrName) {
+		t.Fatalf("multiline name error = %v", err)
+	}
+
+	project, err := CreateProject(t.Context(), db, "  Lobby  ", "  Ada  ", " https://example.test/orke ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if project.ID != 1 || project.Name != "Lobby" || project.Lead != "Ada" || project.RepoURL != " https://example.test/orke " {
+		t.Fatalf("project = %+v", project)
+	}
+	bare, err := CreateProject(t.Context(), db, "Yard", "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bare.Lead != "" || bare.RepoURL != "" {
+		t.Fatalf("bare project = %+v", bare)
+	}
+
+	issue, err := CreateIssue(t.Context(), db, "Door", "  stuck  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issue.ProjectID != nil {
+		t.Fatalf("new issue project = %v", issue.ProjectID)
+	}
+	if err := AttachIssue(t.Context(), db, issue.ID, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := GetIssue(t.Context(), db, issue.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.ProjectID == nil || *stored.ProjectID != project.ID || stored.Description != "  stuck  " {
+		t.Fatalf("attached = %+v", stored)
+	}
+	if err := AttachIssue(t.Context(), db, issue.ID, bare.ID); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = GetIssue(t.Context(), db, issue.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.ProjectID == nil || *stored.ProjectID != bare.ID {
+		t.Fatalf("moved = %+v", stored)
+	}
+	if err := AttachIssue(t.Context(), db, issue.ID, 99); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing project error = %v", err)
+	}
+	if err := AttachIssue(t.Context(), db, 99, project.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing issue error = %v", err)
+	}
+}
+
+func TestUpgradeFromSchemaV1(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(createIssueTableSQL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(createLogEntryTableSQL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO issue (title, description, status) VALUES ('Door', '  stuck  ', 'Backlog')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 2 {
+		t.Fatalf("user_version = %d", version)
+	}
+	stored, err := GetIssue(t.Context(), db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Title != "Door" || stored.Description != "  stuck  " || stored.ProjectID != nil {
+		t.Fatalf("upgraded issue = %+v", stored)
+	}
+	project, err := CreateProject(t.Context(), db, "Lobby", "", "https://example.test/orke")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AttachIssue(t.Context(), db, stored.ID, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = GetIssue(t.Context(), db, stored.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.ProjectID == nil || *stored.ProjectID != project.ID {
+		t.Fatalf("attached after upgrade = %+v", stored)
+	}
+}
+
 func TestConcurrentFirstOpen(t *testing.T) {
 	for attempt := range 40 {
 		path := filepath.Join(t.TempDir(), "orke.db")
@@ -446,8 +562,8 @@ func TestConcurrentFirstOpen(t *testing.T) {
 					errs <- err
 					return
 				}
-				if version != 1 {
-					errs <- errors.New("user_version is not 1")
+				if version != 2 {
+					errs <- errors.New("user_version is not 2")
 				}
 			}()
 		}

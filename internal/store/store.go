@@ -35,16 +35,25 @@ type Issue struct {
 	Title       string
 	Description string
 	Status      Status
+	ProjectID   *int64
 	Log         []LogEntry
+}
+
+type Project struct {
+	ID      int64
+	Name    string
+	Lead    string
+	RepoURL string
 }
 
 var (
 	ErrRequired = errors.New("required")
 	ErrTitle    = errors.New("title must be one line")
+	ErrName     = errors.New("name must be one line")
 	ErrNotFound = errors.New("not found")
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 const createIssueTableSQL = `CREATE TABLE issue (
 	id INTEGER PRIMARY KEY,
@@ -61,7 +70,16 @@ const createLogEntryTableSQL = `CREATE TABLE log_entry (
 	body TEXT NOT NULL
 )`
 
-const issueColumns = "id, title, description, status"
+const createProjectTableSQL = `CREATE TABLE project (
+	id INTEGER PRIMARY KEY,
+	name TEXT NOT NULL,
+	lead TEXT,
+	repo_url TEXT
+)`
+
+const addIssueProjectSQL = `ALTER TABLE issue ADD COLUMN project_id INTEGER REFERENCES project(id)`
+
+const issueColumns = "id, title, description, status, project_id"
 
 // DefaultPath is the SQLite file for this install, under the user config directory.
 func DefaultPath() (string, error) {
@@ -113,20 +131,27 @@ func migrate(db *sql.DB) error {
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	switch {
-	case version == schemaVersion:
-		return nil
-	case version > schemaVersion:
+	if version > schemaVersion {
 		return fmt.Errorf("schema version %d is newer than %d", version, schemaVersion)
-	case version != 0:
-		return fmt.Errorf("schema version %d is not supported", version)
 	}
-
-	if _, err := tx.Exec(createIssueTableSQL); err != nil {
-		return fmt.Errorf("create issue table: %w", err)
+	if version == schemaVersion {
+		return nil
 	}
-	if _, err := tx.Exec(createLogEntryTableSQL); err != nil {
-		return fmt.Errorf("create log entry table: %w", err)
+	if version < 1 {
+		if _, err := tx.Exec(createIssueTableSQL); err != nil {
+			return fmt.Errorf("create issue table: %w", err)
+		}
+		if _, err := tx.Exec(createLogEntryTableSQL); err != nil {
+			return fmt.Errorf("create log entry table: %w", err)
+		}
+	}
+	if version < 2 {
+		if _, err := tx.Exec(createProjectTableSQL); err != nil {
+			return fmt.Errorf("create project table: %w", err)
+		}
+		if _, err := tx.Exec(addIssueProjectSQL); err != nil {
+			return fmt.Errorf("add issue project: %w", err)
+		}
 	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return fmt.Errorf("set schema version: %w", err)
@@ -173,6 +198,62 @@ func CreateIssue(ctx context.Context, db *sql.DB, title, description string) (Is
 		return Issue{}, fmt.Errorf("create issue: %w", err)
 	}
 	return issue, nil
+}
+
+func CreateProject(ctx context.Context, db *sql.DB, name, lead, repoURL string) (Project, error) {
+	name = strings.TrimSpace(name)
+	switch {
+	case name == "":
+		return Project{}, fmt.Errorf("name is %w", ErrRequired)
+	case strings.ContainsAny(name, "\r\n\t"):
+		return Project{}, ErrName
+	}
+	project := Project{Name: name}
+	var leadValue any
+	if lead = strings.TrimSpace(lead); lead != "" {
+		project.Lead = lead
+		leadValue = lead
+	}
+	var repoValue any
+	if strings.TrimSpace(repoURL) != "" {
+		project.RepoURL = repoURL
+		repoValue = repoURL
+	}
+	res, err := db.ExecContext(ctx,
+		"INSERT INTO project (name, lead, repo_url) VALUES (?, ?, ?)",
+		project.Name, leadValue, repoValue)
+	if err != nil {
+		return Project{}, fmt.Errorf("create project: %w", err)
+	}
+	if project.ID, err = res.LastInsertId(); err != nil {
+		return Project{}, fmt.Errorf("create project: %w", err)
+	}
+	return project, nil
+}
+
+func AttachIssue(ctx context.Context, db *sql.DB, issueID, projectID int64) error {
+	if err := requireRow(ctx, db, "issue", issueID); err != nil {
+		return err
+	}
+	if err := requireRow(ctx, db, "project", projectID); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE issue SET project_id = ? WHERE id = ?", projectID, issueID); err != nil {
+		return fmt.Errorf("attach issue: %w", err)
+	}
+	return nil
+}
+
+func requireRow(ctx context.Context, db *sql.DB, table string, id int64) error {
+	var one int
+	err := db.QueryRowContext(ctx, "SELECT 1 FROM "+table+" WHERE id = ?", id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%s %d %w", table, id, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("%s %d: %w", table, id, err)
+	}
+	return nil
 }
 
 func ListIssues(ctx context.Context, db *sql.DB) ([]Issue, error) {
@@ -262,8 +343,13 @@ func loadLog(ctx context.Context, db *sql.DB, issueID int64) ([]LogEntry, error)
 func scanIssue(row interface{ Scan(dest ...any) error }) (Issue, error) {
 	var issue Issue
 	var status string
-	if err := row.Scan(&issue.ID, &issue.Title, &issue.Description, &status); err != nil {
+	var projectID sql.NullInt64
+	if err := row.Scan(&issue.ID, &issue.Title, &issue.Description, &status, &projectID); err != nil {
 		return Issue{}, err
+	}
+	if projectID.Valid {
+		id := projectID.Int64
+		issue.ProjectID = &id
 	}
 	parsed, err := parseStatus(status)
 	if err != nil {
