@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -71,7 +72,7 @@ func TestOpenCreatesFile(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 {
+	if version != 3 {
 		t.Fatalf("user_version = %d", version)
 	}
 	if err := db.Close(); err != nil {
@@ -87,7 +88,7 @@ func TestOpenCreatesFile(t *testing.T) {
 	if err := reopened.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 {
+	if version != 3 {
 		t.Fatalf("user_version after reopen = %d", version)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -315,7 +316,7 @@ func TestSchemaV1(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 {
+	if version != 3 {
 		t.Fatalf("user_version = %d", version)
 	}
 	var tables []string
@@ -349,7 +350,7 @@ func TestSchemaV1(t *testing.T) {
 	if err := reopened.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 {
+	if version != 3 {
 		t.Fatalf("user_version after reopen = %d", version)
 	}
 }
@@ -513,7 +514,7 @@ func TestUpgradeFromSchemaV1(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 {
+	if version != 3 {
 		t.Fatalf("user_version = %d", version)
 	}
 	stored, err := GetIssue(t.Context(), db, 1)
@@ -536,6 +537,228 @@ func TestUpgradeFromSchemaV1(t *testing.T) {
 	}
 	if stored.ProjectID == nil || *stored.ProjectID != project.ID {
 		t.Fatalf("attached after upgrade = %+v", stored)
+	}
+}
+
+func TestLeaseAndLog(t *testing.T) {
+	db := openTemp(t)
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	first, err := CreateIssue(t.Context(), db, "Door", "stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := CreateIssue(t.Context(), db, "Door", "also")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := CreateIssue(t.Context(), db, "Window", "draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(t.Context(), db, "Door", "Ada", now); !errors.Is(err, ErrAmbiguous) {
+		t.Fatalf("ambiguous claim error = %v", err)
+	}
+	if second.Title != "Door" {
+		t.Fatalf("second title = %q", second.Title)
+	}
+	if _, err := Claim(t.Context(), db, strconv.FormatInt(first.ID, 10), "Ada", now); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("backlog claim error = %v", err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET status = ? WHERE id IN (?, ?)`, string(Ready), first.ID, other.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	claimed, err := Claim(t.Context(), db, "Window", " Ada ", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed.Status != InProgress || claimed.Lease == nil || claimed.Lease.Actor != "Ada" || !claimed.Lease.Until.Equal(now.Add(leaseDuration)) {
+		t.Fatalf("claim = %+v", claimed)
+	}
+	also, err := Claim(t.Context(), db, strconv.FormatInt(first.ID, 10), "Ada", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if also.Status != InProgress || also.Lease == nil || also.Lease.Actor != "Ada" {
+		t.Fatalf("second claim = %+v", also)
+	}
+
+	renewed, err := Renew(t.Context(), db, "Window", "Ada", now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !renewed.Lease.Until.Equal(now.Add(time.Minute).Add(leaseDuration)) || renewed.Lease.Actor != "Ada" {
+		t.Fatalf("renew = %+v", renewed.Lease)
+	}
+	if _, err := Renew(t.Context(), db, "Window", "Bea", now.Add(time.Minute)); !errors.Is(err, ErrNotHolder) {
+		t.Fatalf("other renew error = %v", err)
+	}
+
+	if err := AppendLog(t.Context(), db, "Window", "Bea", "    go test ./...\n", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendLog(t.Context(), db, "Window", "Bea", "   ", now); !errors.Is(err, ErrRequired) {
+		t.Fatalf("blank log error = %v", err)
+	}
+
+	released, err := Release(t.Context(), db, "Window", "Bea", now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released.Status != Ready || released.Lease != nil {
+		t.Fatalf("release = %+v lease %v", released.Status, released.Lease)
+	}
+	if len(released.Log) != 1 || released.Log[0].Actor != "Bea" || released.Log[0].Body != "    go test ./...\n" {
+		t.Fatalf("log after release = %+v", released.Log)
+	}
+
+	expiredAt := time.Now().Add(-time.Hour)
+	if _, err := db.Exec(`UPDATE issue SET status = ? WHERE id = ?`, string(Ready), other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(t.Context(), db, "Window", "Ada", expiredAt); err != nil {
+		t.Fatal(err)
+	}
+	seen, err := GetIssue(t.Context(), db, other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen.Status != Ready || seen.Lease != nil || len(seen.Log) != 1 {
+		t.Fatalf("expired = status %s lease %v log %d", seen.Status, seen.Lease, len(seen.Log))
+	}
+}
+
+func TestDoneReleaseKeepsDone(t *testing.T) {
+	db := openTemp(t)
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	issue, err := CreateIssue(t.Context(), db, "Door", "stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET status = ? WHERE id = ?`, string(Ready), issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(t.Context(), db, "1", "Ada", now); err != nil {
+		t.Fatal(err)
+	}
+	done, err := SetStatus(t.Context(), db, "1", "Ada", string(Done), "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != Done {
+		t.Fatalf("status after Done = %s", done.Status)
+	}
+	released, err := Release(t.Context(), db, "1", "Bea", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released.Status != Done || released.Lease != nil {
+		t.Fatalf("after release status = %s lease = %v", released.Status, released.Lease)
+	}
+}
+
+func TestReleaseKeepsDoneAndBacklog(t *testing.T) {
+	db := openTemp(t)
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	done, err := CreateIssue(t.Context(), db, "Done work", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET status = ? WHERE id = ?`, string(Done), done.ID); err != nil {
+		t.Fatal(err)
+	}
+	backlog, err := CreateIssue(t.Context(), db, "Later", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Release(t.Context(), db, strconv.FormatInt(done.ID, 10), "Ada", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != Done {
+		t.Fatalf("done after release = %s", got.Status)
+	}
+	got, err = Release(t.Context(), db, strconv.FormatInt(backlog.ID, 10), "Ada", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != Backlog {
+		t.Fatalf("backlog after release = %s", got.Status)
+	}
+}
+
+func TestExpireDoesNotReopenDone(t *testing.T) {
+	db := openTemp(t)
+	issue, err := CreateIssue(t.Context(), db, "Done work", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour).UnixNano()
+	if _, err := db.Exec(`UPDATE issue SET status = ?, lease_actor = ?, lease_until = ? WHERE id = ?`, string(Done), "Ada", past, issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetIssue(t.Context(), db, issue.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != Done {
+		t.Fatalf("expired done status = %s", got.Status)
+	}
+}
+
+func TestClaimRace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue, err := CreateIssue(t.Context(), db, "Door", "stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET status = ? WHERE id = ?`, string(Ready), issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 8
+	now := time.Now().UTC()
+	var wg sync.WaitGroup
+	wins := make(chan struct{}, n)
+	errs := make(chan error, n)
+	start := make(chan struct{})
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			conn, err := Open(path)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer conn.Close()
+			_, err = Claim(t.Context(), conn, "1", "Ada", now)
+			if err == nil {
+				wins <- struct{}{}
+				return
+			}
+			if !errors.Is(err, ErrNotReady) {
+				errs <- err
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(wins)
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if got := len(wins); got != 1 {
+		t.Fatalf("claims won = %d, want 1", got)
 	}
 }
 
@@ -562,8 +785,8 @@ func TestConcurrentFirstOpen(t *testing.T) {
 					errs <- err
 					return
 				}
-				if version != 2 {
-					errs <- errors.New("user_version is not 2")
+				if version != 3 {
+					errs <- errors.New("user_version is not 3")
 				}
 			}()
 		}

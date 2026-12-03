@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,12 +31,18 @@ type LogEntry struct {
 	Body  string
 }
 
+type Lease struct {
+	Actor string
+	Until time.Time
+}
+
 type Issue struct {
 	ID          int64
 	Title       string
 	Description string
 	Status      Status
 	ProjectID   *int64
+	Lease       *Lease
 	Log         []LogEntry
 }
 
@@ -47,13 +54,20 @@ type Project struct {
 }
 
 var (
-	ErrRequired = errors.New("required")
-	ErrTitle    = errors.New("title must be one line")
-	ErrName     = errors.New("name must be one line")
-	ErrNotFound = errors.New("not found")
+	ErrRequired  = errors.New("required")
+	ErrTitle     = errors.New("title must be one line")
+	ErrName      = errors.New("name must be one line")
+	ErrNotFound  = errors.New("not found")
+	ErrNotReady  = errors.New("not ready")
+	ErrNotHolder = errors.New("not the lease holder")
+	ErrAmbiguous = errors.New("ambiguous")
+	ErrDone      = errors.New("done stays done")
+	ErrStatus    = errors.New("unknown status")
 )
 
-const schemaVersion = 2
+const schemaVersion = 3
+
+const leaseDuration = 15 * time.Minute
 
 const createIssueTableSQL = `CREATE TABLE issue (
 	id INTEGER PRIMARY KEY,
@@ -79,7 +93,11 @@ const createProjectTableSQL = `CREATE TABLE project (
 
 const addIssueProjectSQL = `ALTER TABLE issue ADD COLUMN project_id INTEGER REFERENCES project(id)`
 
-const issueColumns = "id, title, description, status, project_id"
+const addLeaseActorSQL = `ALTER TABLE issue ADD COLUMN lease_actor TEXT`
+
+const addLeaseUntilSQL = `ALTER TABLE issue ADD COLUMN lease_until INTEGER`
+
+const issueColumns = "id, title, description, status, project_id, lease_actor, lease_until"
 
 // DefaultPath is the SQLite file for this install, under the user config directory.
 func DefaultPath() (string, error) {
@@ -151,6 +169,14 @@ func migrate(db *sql.DB) error {
 		}
 		if _, err := tx.Exec(addIssueProjectSQL); err != nil {
 			return fmt.Errorf("add issue project: %w", err)
+		}
+	}
+	if version < 3 {
+		if _, err := tx.Exec(addLeaseActorSQL); err != nil {
+			return fmt.Errorf("add lease actor: %w", err)
+		}
+		if _, err := tx.Exec(addLeaseUntilSQL); err != nil {
+			return fmt.Errorf("add lease until: %w", err)
 		}
 	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
@@ -257,6 +283,9 @@ func requireRow(ctx context.Context, db *sql.DB, table string, id int64) error {
 }
 
 func ListIssues(ctx context.Context, db *sql.DB) ([]Issue, error) {
+	if err := expireLeases(ctx, db, time.Now()); err != nil {
+		return nil, err
+	}
 	rows, err := db.QueryContext(ctx, "SELECT "+issueColumns+" FROM issue ORDER BY id")
 	if err != nil {
 		return nil, fmt.Errorf("list issues: %w", err)
@@ -278,23 +307,18 @@ func ListIssues(ctx context.Context, db *sql.DB) ([]Issue, error) {
 }
 
 func GetIssue(ctx context.Context, db *sql.DB, id int64) (Issue, error) {
-	issue, err := scanIssue(db.QueryRowContext(ctx, "SELECT "+issueColumns+" FROM issue WHERE id = ?", id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Issue{}, fmt.Errorf("issue %d %w", id, ErrNotFound)
+	if err := expireLeases(ctx, db, time.Now()); err != nil {
+		return Issue{}, err
 	}
-	if err != nil {
-		return Issue{}, fmt.Errorf("get issue %d: %w", id, err)
-	}
-	issue.Log, err = loadLog(ctx, db, issue.ID)
-	if err != nil {
-		return Issue{}, fmt.Errorf("get issue %d: %w", id, err)
-	}
-	return issue, nil
+	return loadIssue(ctx, db, id)
 }
 
 func AddLogEntry(ctx context.Context, db *sql.DB, issueID int64, actor string, at time.Time, body string) error {
 	if strings.TrimSpace(actor) == "" {
 		return fmt.Errorf("actor is %w", ErrRequired)
+	}
+	if strings.TrimSpace(body) == "" {
+		return fmt.Errorf("body is %w", ErrRequired)
 	}
 	var one int
 	err := db.QueryRowContext(ctx, "SELECT 1 FROM issue WHERE id = ?", issueID).Scan(&one)
@@ -344,12 +368,20 @@ func scanIssue(row interface{ Scan(dest ...any) error }) (Issue, error) {
 	var issue Issue
 	var status string
 	var projectID sql.NullInt64
-	if err := row.Scan(&issue.ID, &issue.Title, &issue.Description, &status, &projectID); err != nil {
+	var leaseActor sql.NullString
+	var leaseUntil sql.NullInt64
+	if err := row.Scan(&issue.ID, &issue.Title, &issue.Description, &status, &projectID, &leaseActor, &leaseUntil); err != nil {
 		return Issue{}, err
 	}
 	if projectID.Valid {
 		id := projectID.Int64
 		issue.ProjectID = &id
+	}
+	if leaseActor.Valid && leaseUntil.Valid {
+		issue.Lease = &Lease{
+			Actor: leaseActor.String,
+			Until: time.Unix(0, leaseUntil.Int64).UTC(),
+		}
 	}
 	parsed, err := parseStatus(status)
 	if err != nil {
@@ -364,5 +396,226 @@ func parseStatus(s string) (Status, error) {
 	case Backlog, Ready, InProgress, Done, Canceled:
 		return status, nil
 	}
-	return "", fmt.Errorf("unknown status %q", s)
+	return "", fmt.Errorf("%w %q", ErrStatus, s)
+}
+
+func expireLeases(ctx context.Context, db *sql.DB, now time.Time) error {
+	_, err := db.ExecContext(ctx, `
+		UPDATE issue
+		SET status = ?, lease_actor = NULL, lease_until = NULL
+		WHERE status = ? AND lease_until IS NOT NULL AND lease_until <= ?`,
+		string(Ready), string(InProgress), now.UTC().UnixNano())
+	if err != nil {
+		return fmt.Errorf("expire leases: %w", err)
+	}
+	return nil
+}
+
+func resolveIssue(ctx context.Context, db *sql.DB, ref string) (int64, error) {
+	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
+		if err := requireRow(ctx, db, "issue", id); err != nil {
+			return 0, err
+		}
+		return id, nil
+	}
+	rows, err := db.QueryContext(ctx, "SELECT id FROM issue WHERE title = ? ORDER BY id", ref)
+	if err != nil {
+		return 0, fmt.Errorf("resolve issue: %w", err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	switch len(ids) {
+	case 0:
+		return 0, fmt.Errorf("issue %q %w", ref, ErrNotFound)
+	case 1:
+		return ids[0], nil
+	default:
+		return 0, fmt.Errorf("issue %q %w", ref, ErrAmbiguous)
+	}
+}
+
+func Claim(ctx context.Context, db *sql.DB, ref, actor string, now time.Time) (Issue, error) {
+	actor, err := displayName(actor)
+	if err != nil {
+		return Issue{}, err
+	}
+	if err := expireLeases(ctx, db, now); err != nil {
+		return Issue{}, err
+	}
+	id, err := resolveIssue(ctx, db, ref)
+	if err != nil {
+		return Issue{}, err
+	}
+	until := now.UTC().Add(leaseDuration)
+	res, err := db.ExecContext(ctx, `
+		UPDATE issue
+		SET status = ?, lease_actor = ?, lease_until = ?
+		WHERE id = ? AND status = ?`,
+		string(InProgress), actor, until.UnixNano(), id, string(Ready))
+	if err != nil {
+		return Issue{}, fmt.Errorf("claim issue: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Issue{}, fmt.Errorf("claim issue: %w", err)
+	}
+	if n == 0 {
+		return Issue{}, fmt.Errorf("issue %d %w", id, ErrNotReady)
+	}
+	return loadIssue(ctx, db, id)
+}
+
+func Renew(ctx context.Context, db *sql.DB, ref, actor string, now time.Time) (Issue, error) {
+	actor, err := displayName(actor)
+	if err != nil {
+		return Issue{}, err
+	}
+	if err := expireLeases(ctx, db, now); err != nil {
+		return Issue{}, err
+	}
+	id, err := resolveIssue(ctx, db, ref)
+	if err != nil {
+		return Issue{}, err
+	}
+	until := now.UTC().Add(leaseDuration)
+	res, err := db.ExecContext(ctx, `
+		UPDATE issue
+		SET lease_until = ?
+		WHERE id = ? AND status = ? AND lease_actor = ? AND lease_until IS NOT NULL AND lease_until > ?`,
+		until.UnixNano(), id, string(InProgress), actor, now.UTC().UnixNano())
+	if err != nil {
+		return Issue{}, fmt.Errorf("renew issue: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Issue{}, fmt.Errorf("renew issue: %w", err)
+	}
+	if n == 0 {
+		issue, loadErr := loadIssue(ctx, db, id)
+		if loadErr != nil {
+			return Issue{}, loadErr
+		}
+		if issue.Lease != nil && issue.Lease.Actor != actor {
+			return Issue{}, fmt.Errorf("issue %d %w", id, ErrNotHolder)
+		}
+		return Issue{}, fmt.Errorf("issue %d %w", id, ErrNotReady)
+	}
+	return loadIssue(ctx, db, id)
+}
+
+func Release(ctx context.Context, db *sql.DB, ref, actor string, now time.Time) (Issue, error) {
+	if _, err := displayName(actor); err != nil {
+		return Issue{}, err
+	}
+	if err := expireLeases(ctx, db, now); err != nil {
+		return Issue{}, err
+	}
+	id, err := resolveIssue(ctx, db, ref)
+	if err != nil {
+		return Issue{}, err
+	}
+	res, err := db.ExecContext(ctx, `
+		UPDATE issue
+		SET status = ?, lease_actor = NULL, lease_until = NULL
+		WHERE id = ? AND status = ? AND lease_actor IS NOT NULL`,
+		string(Ready), id, string(InProgress))
+	if err != nil {
+		return Issue{}, fmt.Errorf("release issue: %w", err)
+	}
+	if _, err := res.RowsAffected(); err != nil {
+		return Issue{}, fmt.Errorf("release issue: %w", err)
+	}
+	return loadIssue(ctx, db, id)
+}
+
+func SetStatus(ctx context.Context, db *sql.DB, ref, actor, next, note string, at time.Time) (Issue, error) {
+	actor, err := displayName(actor)
+	if err != nil {
+		return Issue{}, err
+	}
+	status, err := parseStatus(next)
+	if err != nil {
+		return Issue{}, err
+	}
+	id, err := resolveIssue(ctx, db, ref)
+	if err != nil {
+		return Issue{}, err
+	}
+	var res sql.Result
+	if status == InProgress {
+		res, err = db.ExecContext(ctx,
+			"UPDATE issue SET status = ? WHERE id = ? AND status != ?",
+			string(status), id, string(Done))
+	} else if status == Done {
+		res, err = db.ExecContext(ctx,
+			"UPDATE issue SET status = ?, lease_actor = NULL, lease_until = NULL WHERE id = ?",
+			string(status), id)
+	} else {
+		res, err = db.ExecContext(ctx, `
+			UPDATE issue
+			SET status = ?, lease_actor = NULL, lease_until = NULL
+			WHERE id = ? AND status != ?`,
+			string(status), id, string(Done))
+	}
+	if err != nil {
+		return Issue{}, fmt.Errorf("set status: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Issue{}, fmt.Errorf("set status: %w", err)
+	}
+	if n == 0 {
+		return Issue{}, fmt.Errorf("issue %d %w", id, ErrDone)
+	}
+	if status == Canceled && strings.TrimSpace(note) != "" {
+		if err := AddLogEntry(ctx, db, id, actor, at, note); err != nil {
+			return Issue{}, err
+		}
+	}
+	return loadIssue(ctx, db, id)
+}
+
+func AppendLog(ctx context.Context, db *sql.DB, ref, actor, body string, at time.Time) error {
+	actor, err := displayName(actor)
+	if err != nil {
+		return err
+	}
+	id, err := resolveIssue(ctx, db, ref)
+	if err != nil {
+		return err
+	}
+	return AddLogEntry(ctx, db, id, actor, at, body)
+}
+
+func displayName(actor string) (string, error) {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return "", fmt.Errorf("actor is %w", ErrRequired)
+	}
+	return actor, nil
+}
+
+func loadIssue(ctx context.Context, db *sql.DB, id int64) (Issue, error) {
+	issue, err := scanIssue(db.QueryRowContext(ctx, "SELECT "+issueColumns+" FROM issue WHERE id = ?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Issue{}, fmt.Errorf("issue %d %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return Issue{}, fmt.Errorf("get issue %d: %w", id, err)
+	}
+	issue.Log, err = loadLog(ctx, db, issue.ID)
+	if err != nil {
+		return Issue{}, fmt.Errorf("get issue %d: %w", id, err)
+	}
+	return issue, nil
 }

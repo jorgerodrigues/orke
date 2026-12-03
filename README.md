@@ -18,5 +18,10 @@ The file defaults to `orke/orke.db` under the user config directory. `-db` selec
 - `orke issue show ID` prints the id, status, title, description, and log. Each log entry is a time, an actor name, and a Markdown body. When the issue is in a project, the show output includes that project id.
 - `orke project create -name NAME [-lead LEAD] [-repo URL]` stores a project and prints its id. The name is required. The lead and the repository URL are optional. The URL is stored and nothing is read from it.
 - `orke issue attach -project PROJECT ID` puts the issue in that project. An issue is in at most one project, and a later attach moves it.
+- `orke claim -actor NAME ISSUE` takes a Ready issue for 15 minutes and sets it In Progress. ISSUE is an id, or a title when it is not an integer. One actor can hold any number of leases.
+- `orke renew -actor NAME ISSUE` starts a fresh 15 minutes from now. The actor must hold the lease.
+- `orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it.
+- `orke log -actor NAME -body MARKDOWN ISSUE` appends a log entry. The body is stored as given. When a lease runs out, the issue returns to Ready and the log stays.
+- `orke status -actor NAME -status STATUS [-note TEXT] ISSUE` sets Backlog, Ready, In Progress, Done, or Canceled. Done cannot be left. A note on cancel is optional and, when given, is a log entry.
 
 A usage error exits 2. That includes no command, an unknown command, a missing or blank field, and an id that is not an integer. A database error or an absent id exits 1.
