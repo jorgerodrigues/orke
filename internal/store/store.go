@@ -108,13 +108,12 @@ func dsn(abs string) string {
 
 func CreateIssue(ctx context.Context, db *sql.DB, title, description string) (Issue, error) {
 	title = strings.TrimSpace(title)
-	description = strings.TrimSpace(description)
 	switch {
 	case title == "":
 		return Issue{}, fmt.Errorf("title is %w", ErrRequired)
 	case strings.ContainsAny(title, "\r\n\t"):
 		return Issue{}, ErrTitle
-	case description == "":
+	case strings.TrimSpace(description) == "":
 		return Issue{}, fmt.Errorf("description is %w", ErrRequired)
 	}
 

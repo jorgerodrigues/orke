@@ -13,7 +13,7 @@ The file defaults to `orke/orke.db` under the user config directory. `-db` selec
 
 ## Issues
 
-- `orke issue create -title T -description D` stores a new issue and prints its id. The title is one line. The description is Markdown and can span lines. Both are trimmed and must not be blank. A new issue starts in `Backlog` with an empty log.
+- `orke issue create -title T -description D` stores a new issue and prints its id. The title is one line and is trimmed. The description is Markdown, can span lines, and is stored as given. A description that is blank after trimming is rejected. A new issue starts in `Backlog` with an empty log.
 - `orke issue list` prints one line per issue, ordered by id. Each line holds the id, status, and title, separated by tabs.
 - `orke issue show ID` prints the id, status, title, description, and log of one issue.
 
