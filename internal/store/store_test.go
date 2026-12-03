@@ -628,6 +628,111 @@ func TestLeaseAndLog(t *testing.T) {
 	}
 }
 
+func TestReleaseKeepsDoneAndBacklog(t *testing.T) {
+	db := openTemp(t)
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	done, err := CreateIssue(t.Context(), db, "Done work", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET status = ? WHERE id = ?`, string(Done), done.ID); err != nil {
+		t.Fatal(err)
+	}
+	backlog, err := CreateIssue(t.Context(), db, "Later", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Release(t.Context(), db, strconv.FormatInt(done.ID, 10), "Ada", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != Done {
+		t.Fatalf("done after release = %s", got.Status)
+	}
+	got, err = Release(t.Context(), db, strconv.FormatInt(backlog.ID, 10), "Ada", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != Backlog {
+		t.Fatalf("backlog after release = %s", got.Status)
+	}
+}
+
+func TestExpireDoesNotReopenDone(t *testing.T) {
+	db := openTemp(t)
+	issue, err := CreateIssue(t.Context(), db, "Done work", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour).UnixNano()
+	if _, err := db.Exec(`UPDATE issue SET status = ?, lease_actor = ?, lease_until = ? WHERE id = ?`, string(Done), "Ada", past, issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetIssue(t.Context(), db, issue.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != Done {
+		t.Fatalf("expired done status = %s", got.Status)
+	}
+}
+
+func TestClaimRace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue, err := CreateIssue(t.Context(), db, "Door", "stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET status = ? WHERE id = ?`, string(Ready), issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 8
+	now := time.Now().UTC()
+	var wg sync.WaitGroup
+	wins := make(chan struct{}, n)
+	errs := make(chan error, n)
+	start := make(chan struct{})
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			conn, err := Open(path)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer conn.Close()
+			_, err = Claim(t.Context(), conn, "1", "Ada", now)
+			if err == nil {
+				wins <- struct{}{}
+				return
+			}
+			if !errors.Is(err, ErrNotReady) {
+				errs <- err
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(wins)
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if got := len(wins); got != 1 {
+		t.Fatalf("claims won = %d, want 1", got)
+	}
+}
+
 func TestConcurrentFirstOpen(t *testing.T) {
 	for attempt := range 40 {
 		path := filepath.Join(t.TempDir(), "orke.db")

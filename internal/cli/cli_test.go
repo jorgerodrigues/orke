@@ -295,15 +295,11 @@ func TestRunClaimRenewReleaseAndLog(t *testing.T) {
 	if code, _, stderr := run("-db", path, "issue", "create", "-title", "Window", "-description", "draft"); code != 0 {
 		t.Fatalf("create window = %d, stderr %s", code, stderr)
 	}
-	db, err := store.Open(path)
-	if err != nil {
-		t.Fatal(err)
+	if code, _, stderr := run("-db", path, "status", "-actor", "Ada", "-status", "Ready", "Door"); code != 0 {
+		t.Fatalf("status door = %d, stderr %s", code, stderr)
 	}
-	if _, err := db.Exec(`UPDATE issue SET status = 'Ready'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
+	if code, _, stderr := run("-db", path, "status", "-actor", "Ada", "-status", "Ready", "2"); code != 0 {
+		t.Fatalf("status window = %d, stderr %s", code, stderr)
 	}
 
 	if code, _, stderr := run("-db", path, "claim", "-actor", "Ada", "Door"); code != 0 {
@@ -332,6 +328,19 @@ func TestRunClaimRenewReleaseAndLog(t *testing.T) {
 	code, stdout, stderr = run("-db", path, "issue", "show", "1")
 	if code != 0 || !strings.Contains(stdout, "status: Ready\n") || strings.Contains(stdout, "lease:") || !strings.Contains(stdout, "    go test ./...\n") {
 		t.Fatalf("show release = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, _, stderr := run("-db", path, "status", "-actor", "Ada", "-status", "Done", "1"); code != 0 {
+		t.Fatalf("done = %d, stderr %s", code, stderr)
+	}
+	if code, _, _ := run("-db", path, "status", "-actor", "Ada", "-status", "Ready", "1"); code != 1 {
+		t.Fatalf("leave done = %d", code)
+	}
+	if code, _, stderr := run("-db", path, "status", "-actor", "Bea", "-status", "Canceled", "-note", "    stopped\n", "2"); code != 0 {
+		t.Fatalf("cancel = %d, stderr %s", code, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "2")
+	if code != 0 || !strings.Contains(stdout, "status: Canceled\n") || !strings.Contains(stdout, "    stopped\n") {
+		t.Fatalf("show cancel = %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
 }
 

@@ -24,6 +24,7 @@ const usage = `usage: orke [-db path] issue create -title T -description D
        orke [-db path] renew -actor NAME ISSUE
        orke [-db path] release -actor NAME ISSUE
        orke [-db path] log -actor NAME -body MARKDOWN ISSUE
+       orke [-db path] status -actor NAME -status STATUS [-note TEXT] ISSUE
 `
 
 type command func(ctx context.Context, db *sql.DB) (string, error)
@@ -63,6 +64,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		cmd, code, ok = parseProject(rest[1], rest[2:], stderr)
 	case len(rest) >= 1 && (rest[0] == "claim" || rest[0] == "renew" || rest[0] == "release" || rest[0] == "log"):
 		cmd, code, ok = parseActorCommand(rest[0], rest[1:], stderr)
+	case len(rest) >= 1 && rest[0] == "status":
+		cmd, code, ok = parseStatusCommand(rest[1:], stderr)
 	default:
 		if len(rest) > 0 {
 			fmt.Fprintf(stderr, "unknown command %q\n", rest[0])
@@ -99,7 +102,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		if errors.Is(err, store.ErrRequired) || errors.Is(err, store.ErrTitle) || errors.Is(err, store.ErrName) {
+		if errors.Is(err, store.ErrRequired) || errors.Is(err, store.ErrTitle) || errors.Is(err, store.ErrName) || errors.Is(err, store.ErrStatus) {
 			return 2
 		}
 		return 1
@@ -276,6 +279,28 @@ func parseActorCommand(name string, args []string, stderr io.Writer) (command, i
 	fmt.Fprintf(stderr, "unknown command %q\n", name)
 	fs.Usage()
 	return nil, 2, false
+}
+
+func parseStatusCommand(args []string, stderr io.Writer) (command, int, bool) {
+	fs := flag.NewFlagSet("orke status", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, usage)
+		fs.PrintDefaults()
+	}
+	actor := fs.String("actor", "", "display name")
+	status := fs.String("status", "", "Backlog, Ready, In Progress, Done, or Canceled")
+	note := fs.String("note", "", "optional note when canceling")
+	if code, ok := parseArgs(fs, args, 1); !ok {
+		return nil, code, false
+	}
+	ref := fs.Arg(0)
+	return func(ctx context.Context, db *sql.DB) (string, error) {
+		if _, err := store.SetStatus(ctx, db, ref, *actor, *status, *note, time.Now()); err != nil {
+			return "", err
+		}
+		return "", nil
+	}, 0, true
 }
 
 func formatLease(lease *store.Lease) string {
