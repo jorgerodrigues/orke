@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jorgerodrigues/orke/internal/store"
 )
@@ -145,13 +146,24 @@ func parseIssue(name string, args []string, stderr io.Writer) (command, int, boo
 				return "", err
 			}
 			return fmt.Sprintf("id: %d\nstatus: %s\ntitle: %s\ndescription:\n%s\nlog:\n%s\n",
-				issue.ID, issue.Status, issue.Title, issue.Description, issue.Log), nil
+				issue.ID, issue.Status, issue.Title, issue.Description, formatLog(issue.Log)), nil
 		}, 0, true
 	}
 
 	fmt.Fprintf(stderr, "unknown command %q\n", "issue "+name)
 	fs.Usage()
 	return nil, 2, false
+}
+
+func formatLog(entries []store.LogEntry) string {
+	var b strings.Builder
+	for i, entry := range entries {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(&b, "%s\t%s\n%s\n", entry.At.UTC().Format(time.RFC3339Nano), entry.Actor, entry.Body)
+	}
+	return b.String()
 }
 
 func parseArgs(fs *flag.FlagSet, args []string, n int) (code int, ok bool) {

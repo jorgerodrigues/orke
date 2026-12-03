@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jorgerodrigues/orke/internal/store"
 )
 
 func run(args ...string) (code int, stdout, stderr string) {
@@ -223,6 +226,31 @@ func TestRunIssueShowNotFound(t *testing.T) {
 
 	if code, stdout, stderr := run("-db", path, "issue", "show", "1"); code != 0 || !strings.HasPrefix(stdout, "id: 1\n") {
 		t.Fatalf("Run(issue show 1) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+}
+
+func TestRunIssueShowPrintsLogEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, _, stderr := run("-db", path, "issue", "create", "-title", "title", "-description", "body"); code != 0 {
+		t.Fatalf("create = %d, stderr %s", code, stderr)
+	}
+
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 3, 8, 30, 0, 0, time.UTC)
+	if err := store.AddLogEntry(t.Context(), db, 1, "ada", at, "    go test ./..."); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := run("-db", path, "issue", "show", "1")
+	want := "id: 1\nstatus: Backlog\ntitle: title\ndescription:\nbody\nlog:\n2026-12-03T08:30:00Z\tada\n    go test ./...\n\n"
+	if code != 0 || stdout != want {
+		t.Fatalf("show = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
 	}
 }
 
