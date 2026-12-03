@@ -2,8 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -376,6 +381,8 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"The issue must be Ready. Claim it by name. Claiming sets In Progress and holds the lease for 15 minutes.\n" +
 	"\n" +
+	"Write the log as the work goes.\n" +
+	"\n" +
 	"`orke claim -actor NAME ISSUE` takes the lease. ISSUE is an id, or a title when that title matches one issue. One actor can hold any number of leases.\n" +
 	"\n" +
 	"`orke renew -actor NAME ISSUE` starts a fresh 15 minutes from now. The actor must hold the lease.\n" +
@@ -406,6 +413,8 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"`orke issue attach -project PROJECT ID` puts the issue in that project. An issue is in at most one project. A later attach moves it.\n" +
 	"\n" +
+	"`orke skill install` writes this guide into each detected host skill directory and into `~/.agents/skills/orke`. A host is Claude, Cursor, Codex, or Copilot, and it is detected when its home directory exists. The command stamps the version and writes a marker. It refuses to replace a directory it did not write. `orke skill check` compares the installed files with this binary. `--agent NAME` selects one host. The shared directory is still written. `--json` prints one JSON array.\n" +
+	"\n" +
 	"`-db path` selects the SQLite file and goes before the command. The default file is `orke/orke.db` under the user config directory.\n" +
 	"\n" +
 	"A usage error exits 2. A database error or an absent id exits 1.\n"
@@ -416,6 +425,9 @@ func TestRunGuidePrintsMarkdownWithoutDatabase(t *testing.T) {
 	code, stdout, stderr := run("-db", path, "guide")
 	if code != 0 {
 		t.Fatalf("Run(-db guide) = %d, stderr %s", code, stderr)
+	}
+	if !strings.Contains(stdout, "\nWrite the log as the work goes.\n") {
+		t.Fatalf("stdout = %q, want the log sentence", stdout)
 	}
 	if stdout != wantGuide {
 		t.Fatalf("stdout = %q", stdout)
@@ -487,5 +499,296 @@ func TestRunUsagePointsAtGuide(t *testing.T) {
 	}
 	if code, _, stderr := run("-h"); code != 0 || !strings.Contains(stderr, want) {
 		t.Fatalf("Run(-h) = %d, stderr %q", code, stderr)
+	}
+}
+
+func isolatedHome(t *testing.T) string {
+	t.Helper()
+	isolatedConfigDir(t)
+	home := os.Getenv("HOME")
+	t.Setenv("USERPROFILE", home)
+	return home
+}
+
+func wantSkillVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "devel"
+}
+
+func wantSkillDoc(guide string) string {
+	return "---\n" +
+		"name: orke\n" +
+		"description: \"Read open issues, claim the one that most advances the work, write the log as the work goes, and leave Done alone.\"\n" +
+		"version: \"" + wantSkillVersion() + "\"\n" +
+		"---\n" +
+		"\n" +
+		guide
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func tree(t *testing.T, root string) []string {
+	t.Helper()
+	var paths []string
+	err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil || path == root {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		paths = append(paths, filepath.ToSlash(rel))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return paths
+}
+
+func TestRunSkillInstallWritesDetectedHosts(t *testing.T) {
+	home := isolatedHome(t)
+	work := t.TempDir()
+	t.Chdir(work)
+	for _, dir := range []string{".cursor", ".claude"} {
+		if err := os.Mkdir(filepath.Join(home, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(home, "AGENTS.md"), "home rules\n")
+	writeFile(t, filepath.Join(work, "AGENTS.md"), "work rules\n")
+	db := filepath.Join(t.TempDir(), "orke.db")
+	claude := filepath.Join(home, ".claude", "skills", "orke")
+	cursor := filepath.Join(home, ".cursor", "skills", "orke")
+	shared := filepath.Join(home, ".agents", "skills", "orke")
+
+	code, stdout, stderr := run("-db", db, "skill", "install")
+	want := "installed\tclaude\t" + claude + "\ninstalled\tcursor\t" + cursor + "\ninstalled\tagents\t" + shared + "\n"
+	if code != 0 || stdout != want {
+		t.Fatalf("install = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
+	}
+
+	_, guide, _ := run("guide")
+	for _, dir := range []string{claude, cursor, shared} {
+		skill := readFile(t, filepath.Join(dir, "SKILL.md"))
+		if !strings.Contains(skill, guide) || !strings.Contains(skill, "version: \""+wantSkillVersion()+"\"\n") || skill != wantSkillDoc(guide) {
+			t.Fatalf("%s SKILL.md = %q", dir, skill)
+		}
+		if marker := readFile(t, filepath.Join(dir, ".orke-skill")); marker != "orke\n"+wantSkillVersion()+"\n" {
+			t.Fatalf("%s marker = %q", dir, marker)
+		}
+	}
+	wantTree := []string{
+		".agents", ".agents/skills", ".agents/skills/orke", ".agents/skills/orke/.orke-skill", ".agents/skills/orke/SKILL.md",
+		".claude", ".claude/skills", ".claude/skills/orke", ".claude/skills/orke/.orke-skill", ".claude/skills/orke/SKILL.md",
+		".cursor", ".cursor/skills", ".cursor/skills/orke", ".cursor/skills/orke/.orke-skill", ".cursor/skills/orke/SKILL.md",
+		"AGENTS.md",
+	}
+	if got := tree(t, home); !slices.Equal(got, wantTree) {
+		t.Fatalf("home = %q, want %q", got, wantTree)
+	}
+	if got := tree(t, work); !slices.Equal(got, []string{"AGENTS.md"}) {
+		t.Fatalf("work = %q", got)
+	}
+	if got := readFile(t, filepath.Join(home, "AGENTS.md")); got != "home rules\n" {
+		t.Fatalf("home AGENTS.md = %q", got)
+	}
+	if got := readFile(t, filepath.Join(work, "AGENTS.md")); got != "work rules\n" {
+		t.Fatalf("work AGENTS.md = %q", got)
+	}
+	if _, err := os.Stat(db); !os.IsNotExist(err) {
+		t.Fatalf("install created a database: %v", err)
+	}
+}
+
+func TestRunSkillInstallRefusesForeignDirectory(t *testing.T) {
+	home := isolatedHome(t)
+	cursor := filepath.Join(home, ".cursor", "skills", "orke")
+	shared := filepath.Join(home, ".agents", "skills", "orke")
+	writeFile(t, filepath.Join(cursor, "SKILL.md"), "foreign\n")
+
+	code, stdout, stderr := run("skill", "install")
+	want := "refused\tcursor\t" + cursor + "\ninstalled\tagents\t" + shared + "\n"
+	if code != 1 || stdout != want {
+		t.Fatalf("install = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
+	}
+	if got := readFile(t, filepath.Join(cursor, "SKILL.md")); got != "foreign\n" {
+		t.Fatalf("foreign SKILL.md = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(cursor, ".orke-skill")); !os.IsNotExist(err) {
+		t.Fatalf("refused directory got a marker: %v", err)
+	}
+	_, guide, _ := run("guide")
+	if got := readFile(t, filepath.Join(shared, "SKILL.md")); got != wantSkillDoc(guide) {
+		t.Fatalf("shared SKILL.md = %q", got)
+	}
+}
+
+func TestRunSkillCheckReportsEachState(t *testing.T) {
+	home := isolatedHome(t)
+	if err := os.Mkdir(filepath.Join(home, ".cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cursor := filepath.Join(home, ".cursor", "skills", "orke")
+	shared := filepath.Join(home, ".agents", "skills", "orke")
+	lines := func(cursorStatus, sharedStatus string) string {
+		return cursorStatus + "\tcursor\t" + cursor + "\n" + sharedStatus + "\tagents\t" + shared + "\n"
+	}
+	step := func(cmd string, wantCode int, want string) {
+		t.Helper()
+		code, stdout, stderr := run("skill", cmd)
+		if code != wantCode || stdout != want {
+			t.Fatalf("%s = %d, stdout %q, want %d %q, stderr %s", cmd, code, stdout, wantCode, want, stderr)
+		}
+	}
+	_, guide, _ := run("guide")
+
+	step("install", 0, lines("installed", "installed"))
+	step("check", 0, lines("current", "current"))
+	step("install", 0, lines("current", "current"))
+
+	writeFile(t, filepath.Join(cursor, "SKILL.md"), "edited\n")
+	step("check", 1, lines("drift", "current"))
+	if got := readFile(t, filepath.Join(cursor, "SKILL.md")); got != "edited\n" {
+		t.Fatalf("check rewrote SKILL.md: %q", got)
+	}
+	step("install", 0, lines("installed", "current"))
+	if got := readFile(t, filepath.Join(cursor, "SKILL.md")); got != wantSkillDoc(guide) {
+		t.Fatalf("reinstalled SKILL.md = %q", got)
+	}
+
+	if err := os.Remove(filepath.Join(cursor, ".orke-skill")); err != nil {
+		t.Fatal(err)
+	}
+	step("check", 1, lines("refused", "current"))
+	if _, err := os.Stat(filepath.Join(cursor, ".orke-skill")); !os.IsNotExist(err) {
+		t.Fatalf("check wrote a marker: %v", err)
+	}
+
+	if err := os.RemoveAll(cursor); err != nil {
+		t.Fatal(err)
+	}
+	step("check", 1, lines("missing", "current"))
+	if _, err := os.Stat(cursor); !os.IsNotExist(err) {
+		t.Fatalf("check created the directory: %v", err)
+	}
+}
+
+func TestRunSkillAgentSelectsOneHost(t *testing.T) {
+	home := isolatedHome(t)
+	for _, dir := range []string{".cursor", ".claude"} {
+		if err := os.Mkdir(filepath.Join(home, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cursor := filepath.Join(home, ".cursor", "skills", "orke")
+	shared := filepath.Join(home, ".agents", "skills", "orke")
+
+	code, stdout, stderr := run("skill", "install", "--agent", "cursor")
+	want := "installed\tcursor\t" + cursor + "\ninstalled\tagents\t" + shared + "\n"
+	if code != 0 || stdout != want {
+		t.Fatalf("install = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
+	}
+	readFile(t, filepath.Join(cursor, "SKILL.md"))
+	readFile(t, filepath.Join(shared, "SKILL.md"))
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills")); !os.IsNotExist(err) {
+		t.Fatalf("install --agent cursor wrote claude: %v", err)
+	}
+
+	code, stdout, stderr = run("skill", "check", "--agent", "agents")
+	if want := "current\tagents\t" + shared + "\n"; code != 0 || stdout != want {
+		t.Fatalf("check --agent agents = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
+	}
+
+	home = isolatedHome(t)
+	cursor = filepath.Join(home, ".cursor", "skills", "orke")
+	shared = filepath.Join(home, ".agents", "skills", "orke")
+	code, stdout, stderr = run("skill", "install", "--agent", "cursor")
+	want = "installed\tcursor\t" + cursor + "\ninstalled\tagents\t" + shared + "\n"
+	if code != 0 || stdout != want {
+		t.Fatalf("install --agent cursor without a host dir = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
+	}
+	readFile(t, filepath.Join(cursor, "SKILL.md"))
+	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
+		t.Fatalf("install --agent cursor created claude: %v", err)
+	}
+}
+
+func TestRunSkillCheckJSON(t *testing.T) {
+	isolatedHome(t)
+	home := filepath.Join(t.TempDir(), "a&b")
+	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(home, ".claude"), "not a directory\n")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	code, stdout, stderr := run("skill", "check", "--json")
+	if code != 1 || !strings.HasPrefix(stdout, "[") || !strings.HasSuffix(stdout, "]\n") || !strings.Contains(stdout, "a&b") {
+		t.Fatalf("check --json = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	var got []map[string]string
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]string{
+		{"agent": "cursor", "path": filepath.Join(home, ".cursor", "skills", "orke"), "status": "missing"},
+		{"agent": "agents", "path": filepath.Join(home, ".agents", "skills", "orke"), "status": "missing"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("check --json = %v, want %v", got, want)
+	}
+}
+
+func TestRunSkillUsageWritesNothing(t *testing.T) {
+	home := isolatedHome(t)
+	if err := os.Mkdir(filepath.Join(home, ".cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(t.TempDir(), "orke.db")
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unknown agent", []string{"skill", "install", "--agent", "nope"}, `unknown agent "nope"`},
+		{"no subcommand", []string{"skill"}, "orke skill install [--agent NAME] [--json]"},
+		{"unknown subcommand", []string{"skill", "remove"}, `unknown command "skill remove"`},
+		{"extra argument", []string{"skill", "install", "extra"}, `unexpected argument "extra"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := run(append([]string{"-db", db}, tc.args...)...)
+			if code != 2 || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("Run(%q) = %d, stderr %q, want %q", tc.args, code, stderr, tc.want)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q", stdout)
+			}
+			if got := tree(t, home); !slices.Equal(got, []string{".cursor"}) {
+				t.Fatalf("home = %q", got)
+			}
+			if _, err := os.Stat(db); !os.IsNotExist(err) {
+				t.Fatalf("usage error created a database: %v", err)
+			}
+		})
 	}
 }
