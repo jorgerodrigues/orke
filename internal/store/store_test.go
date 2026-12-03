@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -390,10 +391,76 @@ func TestLogEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []LogEntry{
-		{Actor: "bea", At: earlier, Body: "    go test ./...\n"},
 		{Actor: "ada", At: later, Body: "second"},
+		{Actor: "bea", At: earlier, Body: "    go test ./...\n"},
 	}
 	if !reflect.DeepEqual(stored.Log, want) {
 		t.Fatalf("log = %+v, want %+v", stored.Log, want)
+	}
+}
+
+func TestLogEntriesFollowInsertID(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateIssue(t.Context(), db, "title", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// RFC3339Nano drops trailing zeros, so ".99Z" sorts before ".9Z" as text.
+	first := time.Date(2026, 12, 3, 8, 0, 0, 900000000, time.UTC)
+	second := time.Date(2026, 12, 3, 8, 0, 0, 990000000, time.UTC)
+	if err := AddLogEntry(t.Context(), db, created.ID, "ada", first, "nine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddLogEntry(t.Context(), db, created.ID, "bea", second, "ninety-nine"); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := GetIssue(t.Context(), db, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Log) != 2 || stored.Log[0].Body != "nine" || stored.Log[1].Body != "ninety-nine" {
+		t.Fatalf("log = %+v", stored.Log)
+	}
+}
+
+func TestConcurrentFirstOpen(t *testing.T) {
+	for attempt := range 40 {
+		path := filepath.Join(t.TempDir(), "orke.db")
+		const n = 16
+		var wg sync.WaitGroup
+		errs := make(chan error, n)
+		start := make(chan struct{})
+		for range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				db, err := Open(path)
+				if err != nil {
+					errs <- err
+					return
+				}
+				defer db.Close()
+				var version int
+				if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+					errs <- err
+					return
+				}
+				if version != 1 {
+					errs <- errors.New("user_version is not 1")
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		var failed bool
+		for err := range errs {
+			t.Error(err)
+			failed = true
+		}
+		if failed {
+			t.Fatalf("attempt %d", attempt)
+		}
 	}
 }

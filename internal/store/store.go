@@ -103,8 +103,14 @@ func Open(path string) (*sql.DB, error) {
 }
 
 func migrate(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin schema: %w", err)
+	}
+	defer tx.Rollback()
+
 	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
 	switch {
@@ -115,12 +121,6 @@ func migrate(db *sql.DB) error {
 	case version != 0:
 		return fmt.Errorf("schema version %d is not supported", version)
 	}
-
-	tx, err := db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin schema: %w", err)
-	}
-	defer tx.Rollback()
 
 	if _, err := tx.Exec(createIssueTableSQL); err != nil {
 		return fmt.Errorf("create issue table: %w", err)
@@ -146,6 +146,7 @@ func dsn(abs string) string {
 	q.Set("mode", "rwc")
 	q.Set("_foreign_keys", "1")
 	q.Set("_busy_timeout", "5000")
+	q.Set("_txlock", "immediate")
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -233,7 +234,7 @@ func AddLogEntry(ctx context.Context, db *sql.DB, issueID int64, actor string, a
 
 func loadLog(ctx context.Context, db *sql.DB, issueID int64) ([]LogEntry, error) {
 	rows, err := db.QueryContext(ctx,
-		"SELECT actor, at, body FROM log_entry WHERE issue_id = ? ORDER BY at, id", issueID)
+		"SELECT actor, at, body FROM log_entry WHERE issue_id = ? ORDER BY id", issueID)
 	if err != nil {
 		return nil, err
 	}
