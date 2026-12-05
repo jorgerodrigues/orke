@@ -18,6 +18,8 @@ import (
 const usage = `usage: orke [-db path] issue create -title T -description D
        orke [-db path] issue list
        orke [-db path] issue show ID
+       orke [-db path] issue update [-title T] [-description D] ID
+       orke [-db path] issue delete ID
        orke [-db path] issue attach -project PROJECT ID
        orke [-db path] project create -name NAME [-lead LEAD] [-repo URL]
        orke [-db path] claim -actor NAME ISSUE
@@ -172,14 +174,9 @@ func parseIssue(name string, args []string, stderr io.Writer) (command, int, boo
 		}, 0, true
 
 	case "show":
-		if code, ok := parseArgs(fs, args, 1); !ok {
+		id, code, ok := parseIssueID(fs, args)
+		if !ok {
 			return nil, code, false
-		}
-		id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
-		if err != nil {
-			fmt.Fprintf(stderr, "issue id %q is not an integer\n", fs.Arg(0))
-			fs.Usage()
-			return nil, 2, false
 		}
 		return func(ctx context.Context, db *sql.DB) (string, error) {
 			issue, err := store.GetIssue(ctx, db, id)
@@ -190,16 +187,46 @@ func parseIssue(name string, args []string, stderr io.Writer) (command, int, boo
 				issue.ID, issue.Status, issue.Title, formatProject(issue.ProjectID), formatLease(issue.Lease), issue.Description, formatLog(issue.Log)), nil
 		}, 0, true
 
-	case "attach":
-		project := fs.Int64("project", 0, "project id")
-		if code, ok := parseArgs(fs, args, 1); !ok {
+	case "update":
+		title := fs.String("title", "", "one-line title")
+		description := fs.String("description", "", "Markdown description")
+		id, code, ok := parseIssueID(fs, args)
+		if !ok {
 			return nil, code, false
 		}
-		id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
-		if err != nil {
-			fmt.Fprintf(stderr, "issue id %q is not an integer\n", fs.Arg(0))
+		var titleValue, descriptionValue *string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "title":
+				titleValue = title
+			case "description":
+				descriptionValue = description
+			}
+		})
+		if titleValue == nil && descriptionValue == nil {
+			fmt.Fprintln(stderr, "missing title or description")
 			fs.Usage()
 			return nil, 2, false
+		}
+		return func(ctx context.Context, db *sql.DB) (string, error) {
+			_, err := store.UpdateIssue(ctx, db, id, titleValue, descriptionValue)
+			return "", err
+		}, 0, true
+
+	case "delete":
+		id, code, ok := parseIssueID(fs, args)
+		if !ok {
+			return nil, code, false
+		}
+		return func(ctx context.Context, db *sql.DB) (string, error) {
+			return "", store.DeleteIssue(ctx, db, id)
+		}, 0, true
+
+	case "attach":
+		project := fs.Int64("project", 0, "project id")
+		id, code, ok := parseIssueID(fs, args)
+		if !ok {
+			return nil, code, false
 		}
 		if *project == 0 {
 			fmt.Fprintln(stderr, "missing project id")
@@ -366,4 +393,17 @@ func parseArgs(fs *flag.FlagSet, args []string, n int) (code int, ok bool) {
 	}
 	fs.Usage()
 	return 2, false
+}
+
+func parseIssueID(fs *flag.FlagSet, args []string) (id int64, code int, ok bool) {
+	if code, ok := parseArgs(fs, args, 1); !ok {
+		return 0, code, false
+	}
+	id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
+	if err != nil {
+		fmt.Fprintf(fs.Output(), "issue id %q is not an integer\n", fs.Arg(0))
+		fs.Usage()
+		return 0, 2, false
+	}
+	return id, 0, true
 }

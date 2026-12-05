@@ -131,6 +131,14 @@ func TestRunRejectsUsageWithoutCreatingDatabase(t *testing.T) {
 		{"show extra argument", []string{"issue", "show", "1", "2"}, `unexpected argument "2"`},
 		{"show word id", []string{"issue", "show", "one"}, `issue id "one" is not an integer`},
 		{"show fractional id", []string{"issue", "show", "1.5"}, `issue id "1.5" is not an integer`},
+		{"update without fields", []string{"issue", "update", "1"}, "missing title or description"},
+		{"update missing id", []string{"issue", "update", "-title", "t"}, "missing issue id"},
+		{"update word id", []string{"issue", "update", "-title", "t", "one"}, `issue id "one" is not an integer`},
+		{"update actor flag", []string{"issue", "update", "-actor", "Ada", "-title", "t", "1"}, "-actor"},
+		{"delete missing id", []string{"issue", "delete"}, "missing issue id"},
+		{"delete word id", []string{"issue", "delete", "one"}, `issue id "one" is not an integer`},
+		{"delete extra argument", []string{"issue", "delete", "1", "2"}, `unexpected argument "2"`},
+		{"delete actor flag", []string{"issue", "delete", "-actor", "Ada", "1"}, "-actor"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -257,6 +265,148 @@ func TestRunIssueShowPrintsLogEntries(t *testing.T) {
 	want := "id: 1\nstatus: Backlog\ntitle: title\ndescription:\nbody\nlog:\n2026-12-03T08:30:00Z\tada\n    go test ./...\n\n"
 	if code != 0 || stdout != want {
 		t.Fatalf("show = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
+	}
+}
+
+func TestRunIssueUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	steps := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"issue", "create", "-title", "Door", "-description", "stuck"}, "1\n"},
+		{[]string{"issue", "update", "-title", "  Gate  ", "1"}, ""},
+		{[]string{"issue", "show", "1"}, "id: 1\nstatus: Backlog\ntitle: Gate\ndescription:\nstuck\nlog:\n\n"},
+		{[]string{"issue", "update", "-description", "  \n    go test ./...\n", "1"}, ""},
+		{[]string{"issue", "show", "1"}, "id: 1\nstatus: Backlog\ntitle: Gate\ndescription:\n  \n    go test ./...\n\nlog:\n\n"},
+		{[]string{"issue", "update", "-title", "Window", "-description", "open", "1"}, ""},
+		{[]string{"issue", "show", "1"}, "id: 1\nstatus: Backlog\ntitle: Window\ndescription:\nopen\nlog:\n\n"},
+	}
+	for _, step := range steps {
+		code, stdout, stderr := run(append([]string{"-db", path}, step.args...)...)
+		if code != 0 {
+			t.Fatalf("Run(%q) = %d, stderr %s", step.args, code, stderr)
+		}
+		if stdout != step.want {
+			t.Fatalf("Run(%q) stdout = %q, want %q", step.args, stdout, step.want)
+		}
+	}
+}
+
+func TestRunIssueUpdateRejectsBlankFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, _, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "stuck"); code != 0 {
+		t.Fatalf("create = %d, stderr %s", code, stderr)
+	}
+	const original = "id: 1\nstatus: Backlog\ntitle: Door\ndescription:\nstuck\nlog:\n\n"
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"blank title", []string{"-title", "   "}},
+		{"multiline title", []string{"-title", "first\nsecond"}},
+		{"blank description", []string{"-description", "\n \t"}},
+		{"valid title with blank description", []string{"-title", "Gate", "-description", ""}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append(append([]string{"-db", path, "issue", "update"}, tc.args...), "1")
+			code, stdout, stderr := run(args...)
+			if code != 2 {
+				t.Fatalf("Run(%q) = %d, stderr %s", tc.args, code, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q", stdout)
+			}
+			if code, stdout, stderr := run("-db", path, "issue", "show", "1"); code != 0 || stdout != original {
+				t.Fatalf("show = %d, stdout %q, want %q, stderr %s", code, stdout, original, stderr)
+			}
+		})
+	}
+
+	if code, _, stderr := run("-db", path, "issue", "update", "-title", "Gate", "2"); code != 1 {
+		t.Fatalf("update absent = %d, stderr %s", code, stderr)
+	}
+}
+
+func TestRunIssueDelete(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	for _, args := range [][]string{
+		{"issue", "create", "-title", "Door", "-description", "stuck"},
+		{"issue", "create", "-title", "Window", "-description", "draft"},
+		{"log", "-actor", "Ada", "-body", "first note", "1"},
+		{"log", "-actor", "Bea", "-body", "second note", "2"},
+	} {
+		if code, _, stderr := run(append([]string{"-db", path}, args...)...); code != 0 {
+			t.Fatalf("Run(%q) = %d, stderr %s", args, code, stderr)
+		}
+	}
+
+	if code, stdout, stderr := run("-db", path, "issue", "delete", "1"); code != 0 || stdout != "" {
+		t.Fatalf("delete = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "issue", "show", "1"); code != 1 || stdout != "" {
+		t.Fatalf("show deleted = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "issue", "list"); code != 0 || stdout != "2\tBacklog\tWindow\n" {
+		t.Fatalf("list = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	code, stdout, stderr := run("-db", path, "issue", "show", "2")
+	if code != 0 || !strings.Contains(stdout, "\tBea\nsecond note\n") || strings.Contains(stdout, "first note") {
+		t.Fatalf("show second = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, _, stderr := run("-db", path, "issue", "delete", "1"); code != 1 {
+		t.Fatalf("second delete = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "issue", "delete", "9"); code != 1 {
+		t.Fatalf("delete absent = %d, stderr %s", code, stderr)
+	}
+}
+
+func TestRunIssueUpdateAndDeleteDone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, _, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "stuck"); code != 0 {
+		t.Fatalf("create = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "status", "-actor", "Ada", "-status", "Done", "1"); code != 0 {
+		t.Fatalf("done = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "issue", "update", "-title", "Gate", "1"); code != 0 {
+		t.Fatalf("update done = %d, stderr %s", code, stderr)
+	}
+	code, stdout, stderr := run("-db", path, "issue", "show", "1")
+	if code != 0 || stdout != "id: 1\nstatus: Done\ntitle: Gate\ndescription:\nstuck\nlog:\n\n" {
+		t.Fatalf("show = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, _, stderr := run("-db", path, "issue", "delete", "1"); code != 0 {
+		t.Fatalf("delete done = %d, stderr %s", code, stderr)
+	}
+	if code, _, _ := run("-db", path, "issue", "show", "1"); code != 1 {
+		t.Fatalf("show deleted = %d", code)
+	}
+}
+
+func TestRunIssueUpdateKeepsLease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	for _, args := range [][]string{
+		{"issue", "create", "-title", "Door", "-description", "stuck"},
+		{"status", "-actor", "Ada", "-status", "Ready", "1"},
+		{"claim", "-actor", "Ada", "1"},
+		{"log", "-actor", "Ada", "-body", "looking", "1"},
+		{"issue", "update", "-title", "  Gate  ", "1"},
+	} {
+		if code, _, stderr := run(append([]string{"-db", path}, args...)...); code != 0 {
+			t.Fatalf("Run(%q) = %d, stderr %s", args, code, stderr)
+		}
+	}
+	code, stdout, stderr := run("-db", path, "issue", "show", "1")
+	if code != 0 {
+		t.Fatalf("show = %d, stderr %s", code, stderr)
+	}
+	for _, want := range []string{"status: In Progress\n", "title: Gate\n", "lease: Ada ", "description:\nstuck\n", "\tAda\nlooking\n"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout = %q, want %q", stdout, want)
+		}
 	}
 }
 
@@ -411,6 +561,10 @@ const wantGuide = "# orke\n" +
 	"`orke issue list` prints one line per issue, ordered by id. Each line is the id, the status, and the title, separated by tabs.\n" +
 	"\n" +
 	"`orke issue show ID` prints the id, the status, the title, the description, and the log. When the issue is in a project, the output includes that project id.\n" +
+	"\n" +
+	"`orke issue update [-title T] [-description D] ID` changes the title, the description, or both. The title is one line and is trimmed. The description is stored as given. A description that is blank after trimming is rejected.\n" +
+	"\n" +
+	"`orke issue delete ID` removes the issue and its log. Any actor can update or delete an issue. The reference is the id.\n" +
 	"\n" +
 	"`orke project create -name NAME [-lead LEAD] [-repo URL]` stores a project and prints its id. The name is required. The lead and the repository URL are optional. The URL is stored and nothing is read from it.\n" +
 	"\n" +
