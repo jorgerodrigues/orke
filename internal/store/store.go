@@ -300,24 +300,13 @@ func DeleteIssue(ctx context.Context, db *sql.DB, id int64) error {
 }
 
 func CreateProject(ctx context.Context, db *sql.DB, name, lead, repoURL string) (Project, error) {
-	name = strings.TrimSpace(name)
-	switch {
-	case name == "":
-		return Project{}, fmt.Errorf("name is %w", ErrRequired)
-	case strings.ContainsAny(name, "\r\n\t"):
-		return Project{}, ErrName
+	name, err := projectName(name)
+	if err != nil {
+		return Project{}, err
 	}
-	project := Project{Name: name}
-	var leadValue any
-	if lead = strings.TrimSpace(lead); lead != "" {
-		project.Lead = lead
-		leadValue = lead
-	}
-	var repoValue any
-	if strings.TrimSpace(repoURL) != "" {
-		project.RepoURL = repoURL
-		repoValue = repoURL
-	}
+	leadValue := blankAsNull(strings.TrimSpace(lead))
+	repoValue := blankAsNull(repoURL)
+	project := Project{Name: name, Lead: leadValue.String, RepoURL: repoValue.String}
 	res, err := db.ExecContext(ctx,
 		"INSERT INTO project (name, lead, repo_url) VALUES (?, ?, ?)",
 		project.Name, leadValue, repoValue)
@@ -327,6 +316,97 @@ func CreateProject(ctx context.Context, db *sql.DB, name, lead, repoURL string) 
 	if project.ID, err = res.LastInsertId(); err != nil {
 		return Project{}, fmt.Errorf("create project: %w", err)
 	}
+	return project, nil
+}
+
+func projectName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	switch {
+	case name == "":
+		return "", fmt.Errorf("name is %w", ErrRequired)
+	case strings.ContainsAny(name, "\r\n\t"):
+		return "", ErrName
+	}
+	return name, nil
+}
+
+func blankAsNull(s string) sql.NullString {
+	if strings.TrimSpace(s) == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: s, Valid: true}
+}
+
+func UpdateProject(ctx context.Context, db *sql.DB, id int64, name, lead, repoURL *string) (Project, error) {
+	if name == nil && lead == nil && repoURL == nil {
+		return Project{}, fmt.Errorf("name, lead, or repo is %w", ErrRequired)
+	}
+	var sets []string
+	var args []any
+	if name != nil {
+		trimmed, err := projectName(*name)
+		if err != nil {
+			return Project{}, err
+		}
+		sets = append(sets, "name = ?")
+		args = append(args, trimmed)
+	}
+	if lead != nil {
+		sets = append(sets, "lead = ?")
+		args = append(args, blankAsNull(strings.TrimSpace(*lead)))
+	}
+	if repoURL != nil {
+		sets = append(sets, "repo_url = ?")
+		args = append(args, blankAsNull(*repoURL))
+	}
+	if err := requireRow(ctx, db, "project", id); err != nil {
+		return Project{}, err
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE project SET "+strings.Join(sets, ", ")+" WHERE id = ?", append(args, id)...); err != nil {
+		return Project{}, fmt.Errorf("update project: %w", err)
+	}
+	return loadProject(ctx, db, id)
+}
+
+func DeleteProject(ctx context.Context, db *sql.DB, id int64) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("delete project: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, "UPDATE issue SET project_id = NULL WHERE project_id = ?", id); err != nil {
+		return fmt.Errorf("detach project issues: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, "DELETE FROM project WHERE id = ?", id)
+	if err != nil {
+		return fmt.Errorf("delete project: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("delete project: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("project %d %w", id, ErrNotFound)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("delete project: %w", err)
+	}
+	return nil
+}
+
+func loadProject(ctx context.Context, db *sql.DB, id int64) (Project, error) {
+	project := Project{ID: id}
+	var lead, repoURL sql.NullString
+	err := db.QueryRowContext(ctx, "SELECT name, lead, repo_url FROM project WHERE id = ?", id).Scan(&project.Name, &lead, &repoURL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Project{}, fmt.Errorf("project %d %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return Project{}, fmt.Errorf("get project %d: %w", id, err)
+	}
+	project.Lead = lead.String
+	project.RepoURL = repoURL.String
 	return project, nil
 }
 
