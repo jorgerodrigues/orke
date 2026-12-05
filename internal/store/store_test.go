@@ -677,6 +677,166 @@ func TestProjectCreateAndAttach(t *testing.T) {
 	}
 }
 
+func wantProject(t *testing.T, db *sql.DB, want Project) {
+	t.Helper()
+	got := Project{ID: want.ID}
+	var lead, repoURL sql.NullString
+	if err := db.QueryRow("SELECT name, lead, repo_url FROM project WHERE id = ?", want.ID).Scan(&got.Name, &lead, &repoURL); err != nil {
+		t.Fatal(err)
+	}
+	got.Lead, got.RepoURL = lead.String, repoURL.String
+	if got != want {
+		t.Fatalf("stored project = %+v, want %+v", got, want)
+	}
+	if lead.Valid != (want.Lead != "") || repoURL.Valid != (want.RepoURL != "") {
+		t.Fatalf("stored project lead valid %v, repo valid %v, want %+v", lead.Valid, repoURL.Valid, want)
+	}
+}
+
+func TestUpdateProject(t *testing.T) {
+	cases := []struct {
+		name                string
+		newName, lead, repo *string
+		want                Project
+	}{
+		{"name only", new("  Hall  "), nil, nil, Project{Name: "Hall", Lead: "Ada", RepoURL: "https://example.test/orke"}},
+		{"lead only", nil, new("  Bea  "), nil, Project{Name: "Lobby", Lead: "Bea", RepoURL: "https://example.test/orke"}},
+		{"repo only", nil, nil, new(" not a url"), Project{Name: "Lobby", Lead: "Ada", RepoURL: " not a url"}},
+		{"all three", new("Hall"), new("Bea"), new("git@example.test:orke.git"), Project{Name: "Hall", Lead: "Bea", RepoURL: "git@example.test:orke.git"}},
+		{"clear lead and repo", nil, new(""), new(" \t "), Project{Name: "Lobby"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openTemp(t)
+			created, err := CreateProject(t.Context(), db, "Lobby", "Ada", "https://example.test/orke")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := UpdateProject(t.Context(), db, created.ID, tc.newName, tc.lead, tc.repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.want.ID = created.ID
+			if got != tc.want {
+				t.Fatalf("UpdateProject() = %+v, want %+v", got, tc.want)
+			}
+			wantProject(t, db, tc.want)
+		})
+	}
+}
+
+func TestUpdateProjectRejectsBadInput(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateProject(t.Context(), db, "Lobby", "Ada", "https://example.test/orke")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name                string
+		newName, lead, repo *string
+		want                error
+	}{
+		{"no field", nil, nil, nil, ErrRequired},
+		{"empty name", new(""), nil, nil, ErrRequired},
+		{"blank name", new(" \t "), new("Bea"), nil, ErrRequired},
+		{"name with newline", new("first\nsecond"), nil, new("x"), ErrName},
+		{"name with tab", new("first\tsecond"), nil, nil, ErrName},
+		{"name with carriage return", new("first\rsecond"), new(""), new(""), ErrName},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := UpdateProject(t.Context(), db, created.ID, tc.newName, tc.lead, tc.repo); !errors.Is(err, tc.want) {
+				t.Fatalf("UpdateProject() error = %v, want %v", err, tc.want)
+			}
+			wantProject(t, db, created)
+		})
+	}
+}
+
+func TestUpdateProjectNotFound(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateProject(t.Context(), db, "Lobby", "Ada", "https://example.test/orke")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpdateProject(t.Context(), db, created.ID+1, new("Hall"), new("Bea"), new("x")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateProject(absent) error = %v, want ErrNotFound", err)
+	}
+	wantProject(t, db, created)
+}
+
+func TestDeleteProjectDetachesIssues(t *testing.T) {
+	db := openTemp(t)
+	doomed, err := CreateProject(t.Context(), db, "Lobby", "Ada", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := CreateProject(t.Context(), db, "Yard", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	var issues []Issue
+	for _, title := range []string{"Door", "Window", "Gate"} {
+		issue, err := CreateIssue(t.Context(), db, title, "  "+title+" body")
+		if err != nil {
+			t.Fatal(err)
+		}
+		issues = append(issues, issue)
+	}
+	if _, err := SetStatus(t.Context(), db, strconv.FormatInt(issues[0].ID, 10), "Ada", string(Ready), "", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddLogEntry(t.Context(), db, issues[0].ID, "Ada", at, "looked"); err != nil {
+		t.Fatal(err)
+	}
+	for _, attach := range []struct{ issue, project int64 }{{issues[0].ID, doomed.ID}, {issues[1].ID, doomed.ID}, {issues[2].ID, other.ID}} {
+		if err := AttachIssue(t.Context(), db, attach.issue, attach.project); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := DeleteProject(t.Context(), db, doomed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpdateProject(t.Context(), db, doomed.ID, new("Hall"), nil, nil); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateProject(deleted) error = %v, want ErrNotFound", err)
+	}
+	if err := DeleteProject(t.Context(), db, doomed.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second DeleteProject() error = %v, want ErrNotFound", err)
+	}
+
+	issues[0].Status = Ready
+	issues[0].Log = []LogEntry{{Actor: "Ada", At: at, Body: "looked"}}
+	wantStored(t, db, issues[0])
+	wantStored(t, db, issues[1])
+	otherID := other.ID
+	issues[2].ProjectID = &otherID
+	wantStored(t, db, issues[2])
+	wantProject(t, db, other)
+}
+
+func TestDeleteProjectWithoutIssues(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateProject(t.Context(), db, "Lobby", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteProject(t.Context(), db, created.ID+1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteProject(absent) error = %v, want ErrNotFound", err)
+	}
+	if err := DeleteProject(t.Context(), db, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM project").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("projects left = %d", count)
+	}
+}
+
 func TestUpgradeFromSchemaV1(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orke.db")
 	raw, err := sql.Open("sqlite", path)

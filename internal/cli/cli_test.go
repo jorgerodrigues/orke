@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -139,6 +140,15 @@ func TestRunRejectsUsageWithoutCreatingDatabase(t *testing.T) {
 		{"delete word id", []string{"issue", "delete", "one"}, `issue id "one" is not an integer`},
 		{"delete extra argument", []string{"issue", "delete", "1", "2"}, `unexpected argument "2"`},
 		{"delete actor flag", []string{"issue", "delete", "-actor", "Ada", "1"}, "-actor"},
+		{"project update without fields", []string{"project", "update", "1"}, "missing name, lead, or repo"},
+		{"project update missing id", []string{"project", "update", "-name", "n"}, "missing project id"},
+		{"project update word id", []string{"project", "update", "-name", "n", "one"}, `project id "one" is not an integer`},
+		{"project update extra argument", []string{"project", "update", "-name", "n", "1", "2"}, `unexpected argument "2"`},
+		{"project update actor flag", []string{"project", "update", "-actor", "Ada", "-name", "n", "1"}, "-actor"},
+		{"project delete missing id", []string{"project", "delete"}, "missing project id"},
+		{"project delete word id", []string{"project", "delete", "one"}, `project id "one" is not an integer`},
+		{"project delete extra argument", []string{"project", "delete", "1", "2"}, `unexpected argument "2"`},
+		{"project delete actor flag", []string{"project", "delete", "-actor", "Ada", "1"}, "-actor"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -443,6 +453,113 @@ func TestRunProjectCreateAndAttach(t *testing.T) {
 	}
 }
 
+func storedProject(t *testing.T, path string, id int64) [3]string {
+	t.Helper()
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var name string
+	var lead, repo sql.NullString
+	if err := db.QueryRow("SELECT name, lead, repo_url FROM project WHERE id = ?", id).Scan(&name, &lead, &repo); err != nil {
+		t.Fatal(err)
+	}
+	return [3]string{name, lead.String, repo.String}
+}
+
+func TestRunProjectUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	for _, args := range [][]string{
+		{"project", "create", "-name", "Lobby", "-lead", "Ada", "-repo", "https://example.test/orke"},
+		{"issue", "create", "-title", "Door", "-description", "stuck"},
+		{"issue", "attach", "-project", "1", "1"},
+	} {
+		if code, _, stderr := run(append([]string{"-db", path}, args...)...); code != 0 {
+			t.Fatalf("Run(%q) = %d, stderr %s", args, code, stderr)
+		}
+	}
+	steps := []struct {
+		args []string
+		want [3]string
+	}{
+		{[]string{"-name", "  Hall  "}, [3]string{"Hall", "Ada", "https://example.test/orke"}},
+		{[]string{"-repo", " not a url"}, [3]string{"Hall", "Ada", " not a url"}},
+		{[]string{"-lead", ""}, [3]string{"Hall", "", " not a url"}},
+		{[]string{"-name", "Yard", "-lead", " Bea ", "-repo", ""}, [3]string{"Yard", "Bea", ""}},
+	}
+	for _, step := range steps {
+		args := append(append([]string{"-db", path, "project", "update"}, step.args...), "1")
+		if code, stdout, stderr := run(args...); code != 0 || stdout != "" {
+			t.Fatalf("Run(%q) = %d, stdout %q, stderr %s", step.args, code, stdout, stderr)
+		}
+		if got := storedProject(t, path, 1); got != step.want {
+			t.Fatalf("after %q project = %q, want %q", step.args, got, step.want)
+		}
+	}
+	code, stdout, stderr := run("-db", path, "issue", "show", "1")
+	if code != 0 || !strings.Contains(stdout, "project: 1\n") {
+		t.Fatalf("show = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, _, stderr := run("-db", path, "project", "update", "-name", "Hall", "2"); code != 1 {
+		t.Fatalf("update absent = %d, stderr %s", code, stderr)
+	}
+}
+
+func TestRunProjectUpdateRejectsBadName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, _, stderr := run("-db", path, "project", "create", "-name", "Lobby", "-lead", "Ada", "-repo", "r"); code != 0 {
+		t.Fatalf("create = %d, stderr %s", code, stderr)
+	}
+	want := [3]string{"Lobby", "Ada", "r"}
+	for _, name := range []string{"   ", "first\nsecond"} {
+		code, stdout, stderr := run("-db", path, "project", "update", "-name", name, "-lead", "Bea", "1")
+		if code != 2 || stdout != "" {
+			t.Fatalf("update -name %q = %d, stdout %q, stderr %s", name, code, stdout, stderr)
+		}
+		if got := storedProject(t, path, 1); got != want {
+			t.Fatalf("after -name %q project = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestRunProjectDelete(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	for _, args := range [][]string{
+		{"project", "create", "-name", "Lobby"},
+		{"project", "create", "-name", "Yard"},
+		{"issue", "create", "-title", "Door", "-description", "stuck"},
+		{"issue", "create", "-title", "Gate", "-description", "open"},
+		{"status", "-actor", "Ada", "-status", "Ready", "1"},
+		{"log", "-actor", "Ada", "-body", "first note", "1"},
+		{"issue", "attach", "-project", "1", "1"},
+		{"claim", "-actor", "Ada", "1"},
+		{"issue", "attach", "-project", "2", "2"},
+	} {
+		if code, _, stderr := run(append([]string{"-db", path}, args...)...); code != 0 {
+			t.Fatalf("Run(%q) = %d, stderr %s", args, code, stderr)
+		}
+	}
+
+	if code, stdout, stderr := run("-db", path, "project", "delete", "1"); code != 0 || stdout != "" {
+		t.Fatalf("delete = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	code, stdout, stderr := run("-db", path, "issue", "show", "1")
+	if code != 0 || strings.Contains(stdout, "project:") || !strings.Contains(stdout, "lease: Ada ") || !strings.Contains(stdout, "\tAda\nfirst note\n") {
+		t.Fatalf("show detached = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "issue", "list"); code != 0 || stdout != "1\tIn Progress\tDoor\n2\tBacklog\tGate\n" {
+		t.Fatalf("list = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "2")
+	if code != 0 || !strings.Contains(stdout, "project: 2\n") {
+		t.Fatalf("show other = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, _, stderr := run("-db", path, "project", "delete", "1"); code != 1 {
+		t.Fatalf("second delete = %d, stderr %s", code, stderr)
+	}
+}
+
 func TestRunClaimRenewReleaseAndLog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orke.db")
 	if code, _, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "stuck"); code != 0 {
@@ -567,6 +684,10 @@ const wantGuide = "# orke\n" +
 	"`orke issue delete ID` removes the issue and its log. Any actor can update or delete an issue. The reference is the id.\n" +
 	"\n" +
 	"`orke project create -name NAME [-lead LEAD] [-repo URL]` stores a project and prints its id. The name is required. The lead and the repository URL are optional. The URL is stored and nothing is read from it.\n" +
+	"\n" +
+	"`orke project update [-name NAME] [-lead LEAD] [-repo URL] ID` changes the name, the lead, the repository URL, or any of them. The name is one line and is trimmed. An omitted flag leaves that field unchanged. A blank lead or a blank repository URL clears that field. The URL is stored and nothing is read from it.\n" +
+	"\n" +
+	"`orke project delete ID` removes the project. Issues that were in it stay, with no project. Any actor can update or delete a project. The reference is the id.\n" +
 	"\n" +
 	"`orke issue attach -project PROJECT ID` puts the issue in that project. An issue is in at most one project. A later attach moves it.\n" +
 	"\n" +
