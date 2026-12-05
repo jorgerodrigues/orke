@@ -424,6 +424,200 @@ func TestLogEntriesFollowInsertID(t *testing.T) {
 	}
 }
 
+func wantStored(t *testing.T, db *sql.DB, want Issue) {
+	t.Helper()
+	got, err := GetIssue(t.Context(), db, want.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("GetIssue() = %+v, want %+v", got, want)
+	}
+}
+
+func TestUpdateIssueTitle(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateIssue(t.Context(), db, "Door", "  stuck  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	if _, err := SetStatus(t.Context(), db, strconv.FormatInt(created.ID, 10), "Ada", string(Ready), "", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddLogEntry(t.Context(), db, created.ID, "Ada", at, "looked"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := UpdateIssue(t.Context(), db, created.ID, new("  Gate  "), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Issue{ID: created.ID, Title: "Gate", Description: "  stuck  ", Status: Ready, Log: []LogEntry{{Actor: "Ada", At: at, Body: "looked"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("UpdateIssue() = %+v, want %+v", got, want)
+	}
+	wantStored(t, db, want)
+}
+
+func TestUpdateIssueDescriptionStoredAsGiven(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateIssue(t.Context(), db, "Door", "stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	description := "\n    go test ./...\n  \n"
+
+	got, err := UpdateIssue(t.Context(), db, created.ID, nil, &description)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Issue{ID: created.ID, Title: "Door", Description: description, Status: Backlog}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("UpdateIssue() = %+v, want %+v", got, want)
+	}
+	wantStored(t, db, want)
+}
+
+func TestUpdateIssueTitleAndDescription(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateIssue(t.Context(), db, "Door", "stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := UpdateIssue(t.Context(), db, created.ID, new("Gate"), new("open"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Issue{ID: created.ID, Title: "Gate", Description: "open", Status: Backlog}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("UpdateIssue() = %+v, want %+v", got, want)
+	}
+	wantStored(t, db, want)
+}
+
+func TestUpdateIssueRejectsBlankOrMultilineFields(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateIssue(t.Context(), db, "Door", "stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name               string
+		title, description *string
+		want               error
+	}{
+		{"neither field", nil, nil, ErrRequired},
+		{"empty title", new(""), nil, ErrRequired},
+		{"blank title", new(" \t "), nil, ErrRequired},
+		{"title with newline", new("first\nsecond"), nil, ErrTitle},
+		{"title with tab", new("first\tsecond"), nil, ErrTitle},
+		{"title with carriage return", new("first\rsecond"), nil, ErrTitle},
+		{"empty description", nil, new(""), ErrRequired},
+		{"blank description", nil, new(" \n\t "), ErrRequired},
+		{"valid title with blank description", new("Gate"), new("  "), ErrRequired},
+		{"multiline title with valid description", new("first\nsecond"), new("open"), ErrTitle},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := UpdateIssue(t.Context(), db, created.ID, tc.title, tc.description); !errors.Is(err, tc.want) {
+				t.Fatalf("UpdateIssue() error = %v, want %v", err, tc.want)
+			}
+			wantStored(t, db, created)
+		})
+	}
+}
+
+func TestUpdateIssueNotFound(t *testing.T) {
+	db := openTemp(t)
+	created, err := CreateIssue(t.Context(), db, "Door", "stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := UpdateIssue(t.Context(), db, created.ID+1, new("Gate"), new("open")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateIssue(absent) error = %v, want ErrNotFound", err)
+	}
+	issues, err := ListIssues(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(issues, []Issue{created}) {
+		t.Fatalf("ListIssues() = %+v, want %+v", issues, []Issue{created})
+	}
+}
+
+func TestUpdateIssueKeepsDoneAndCanceled(t *testing.T) {
+	db := openTemp(t)
+	at := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	for _, status := range []Status{Done, Canceled} {
+		created, err := CreateIssue(t.Context(), db, "Door", "stuck")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SetStatus(t.Context(), db, strconv.FormatInt(created.ID, 10), "Ada", string(status), "", at); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := UpdateIssue(t.Context(), db, created.ID, new("Gate"), new("open"))
+		if err != nil {
+			t.Fatalf("UpdateIssue() on %s: %v", status, err)
+		}
+		want := Issue{ID: created.ID, Title: "Gate", Description: "open", Status: status}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("UpdateIssue() = %+v, want %+v", got, want)
+		}
+		wantStored(t, db, want)
+	}
+}
+
+func TestDeleteIssueRemovesIssueAndLog(t *testing.T) {
+	db := openTemp(t)
+	first, err := CreateIssue(t.Context(), db, "Door", "stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := CreateIssue(t.Context(), db, "Window", "draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	if err := AddLogEntry(t.Context(), db, first.ID, "Ada", at, "first note"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddLogEntry(t.Context(), db, second.ID, "Bea", at, "second note"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := DeleteIssue(t.Context(), db, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetIssue(t.Context(), db, first.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetIssue(deleted) error = %v, want ErrNotFound", err)
+	}
+	var orphans int
+	if err := db.QueryRow("SELECT count(*) FROM log_entry WHERE issue_id = ?", first.ID).Scan(&orphans); err != nil {
+		t.Fatal(err)
+	}
+	if orphans != 0 {
+		t.Fatalf("log entries left for deleted issue = %d", orphans)
+	}
+	if err := DeleteIssue(t.Context(), db, first.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second DeleteIssue() error = %v, want ErrNotFound", err)
+	}
+
+	issues, err := ListIssues(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(issues, []Issue{second}) {
+		t.Fatalf("ListIssues() = %+v, want %+v", issues, []Issue{second})
+	}
+	second.Log = []LogEntry{{Actor: "Bea", At: at, Body: "second note"}}
+	wantStored(t, db, second)
+}
+
 func TestProjectCreateAndAttach(t *testing.T) {
 	db := openTemp(t)
 	if _, err := CreateProject(t.Context(), db, "  ", "", ""); !errors.Is(err, ErrRequired) {

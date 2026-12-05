@@ -40,6 +40,10 @@ Statuses are Backlog, Ready, In Progress, Done, and Canceled. Any actor can set 
 
 `orke issue show ID` prints the id, the status, the title, the description, and the log. When the issue is in a project, the output includes that project id.
 
+`orke issue update [-title T] [-description D] ID` changes the title, the description, or both. The title is one line and is trimmed. The description is stored as given. A description that is blank after trimming is rejected.
+
+`orke issue delete ID` removes the issue and its log. Any actor can update or delete an issue. The reference is the id.
+
 `orke project create -name NAME [-lead LEAD] [-repo URL]` stores a project and prints its id. The name is required. The lead and the repository URL are optional. The URL is stored and nothing is read from it.
 
 `orke issue attach -project PROJECT ID` puts the issue in that project. An issue is in at most one project. A later attach moves it.

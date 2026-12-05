@@ -203,14 +203,12 @@ func dsn(abs string) string {
 }
 
 func CreateIssue(ctx context.Context, db *sql.DB, title, description string) (Issue, error) {
-	title = strings.TrimSpace(title)
-	switch {
-	case title == "":
-		return Issue{}, fmt.Errorf("title is %w", ErrRequired)
-	case strings.ContainsAny(title, "\r\n\t"):
-		return Issue{}, ErrTitle
-	case strings.TrimSpace(description) == "":
-		return Issue{}, fmt.Errorf("description is %w", ErrRequired)
+	title, err := issueTitle(title)
+	if err != nil {
+		return Issue{}, err
+	}
+	if err := checkDescription(description); err != nil {
+		return Issue{}, err
 	}
 
 	issue := Issue{Title: title, Description: description, Status: Backlog}
@@ -224,6 +222,81 @@ func CreateIssue(ctx context.Context, db *sql.DB, title, description string) (Is
 		return Issue{}, fmt.Errorf("create issue: %w", err)
 	}
 	return issue, nil
+}
+
+func issueTitle(title string) (string, error) {
+	title = strings.TrimSpace(title)
+	switch {
+	case title == "":
+		return "", fmt.Errorf("title is %w", ErrRequired)
+	case strings.ContainsAny(title, "\r\n\t"):
+		return "", ErrTitle
+	}
+	return title, nil
+}
+
+func checkDescription(description string) error {
+	if strings.TrimSpace(description) == "" {
+		return fmt.Errorf("description is %w", ErrRequired)
+	}
+	return nil
+}
+
+func UpdateIssue(ctx context.Context, db *sql.DB, id int64, title, description *string) (Issue, error) {
+	if title == nil && description == nil {
+		return Issue{}, fmt.Errorf("title or description is %w", ErrRequired)
+	}
+	var sets []string
+	var args []any
+	if title != nil {
+		trimmed, err := issueTitle(*title)
+		if err != nil {
+			return Issue{}, err
+		}
+		sets = append(sets, "title = ?")
+		args = append(args, trimmed)
+	}
+	if description != nil {
+		if err := checkDescription(*description); err != nil {
+			return Issue{}, err
+		}
+		sets = append(sets, "description = ?")
+		args = append(args, *description)
+	}
+	if err := requireRow(ctx, db, "issue", id); err != nil {
+		return Issue{}, err
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE issue SET "+strings.Join(sets, ", ")+" WHERE id = ?", append(args, id)...); err != nil {
+		return Issue{}, fmt.Errorf("update issue: %w", err)
+	}
+	return loadIssue(ctx, db, id)
+}
+
+func DeleteIssue(ctx context.Context, db *sql.DB, id int64) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("delete issue: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM log_entry WHERE issue_id = ?", id); err != nil {
+		return fmt.Errorf("delete issue log: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, "DELETE FROM issue WHERE id = ?", id)
+	if err != nil {
+		return fmt.Errorf("delete issue: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("delete issue: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("issue %d %w", id, ErrNotFound)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("delete issue: %w", err)
+	}
+	return nil
 }
 
 func CreateProject(ctx context.Context, db *sql.DB, name, lead, repoURL string) (Project, error) {
