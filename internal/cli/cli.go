@@ -22,6 +22,8 @@ const usage = `usage: orke [-db path] issue create -title T -description D
        orke [-db path] issue delete ID
        orke [-db path] issue attach -project PROJECT ID
        orke [-db path] project create -name NAME [-lead LEAD] [-repo URL]
+       orke [-db path] project update [-name NAME] [-lead LEAD] [-repo URL] ID
+       orke [-db path] project delete ID
        orke [-db path] claim -actor NAME ISSUE
        orke [-db path] renew -actor NAME ISSUE
        orke [-db path] release -actor NAME ISSUE
@@ -174,7 +176,7 @@ func parseIssue(name string, args []string, stderr io.Writer) (command, int, boo
 		}, 0, true
 
 	case "show":
-		id, code, ok := parseIssueID(fs, args)
+		id, code, ok := parseID(fs, args, "issue")
 		if !ok {
 			return nil, code, false
 		}
@@ -190,7 +192,7 @@ func parseIssue(name string, args []string, stderr io.Writer) (command, int, boo
 	case "update":
 		title := fs.String("title", "", "one-line title")
 		description := fs.String("description", "", "Markdown description")
-		id, code, ok := parseIssueID(fs, args)
+		id, code, ok := parseID(fs, args, "issue")
 		if !ok {
 			return nil, code, false
 		}
@@ -214,7 +216,7 @@ func parseIssue(name string, args []string, stderr io.Writer) (command, int, boo
 		}, 0, true
 
 	case "delete":
-		id, code, ok := parseIssueID(fs, args)
+		id, code, ok := parseID(fs, args, "issue")
 		if !ok {
 			return nil, code, false
 		}
@@ -224,7 +226,7 @@ func parseIssue(name string, args []string, stderr io.Writer) (command, int, boo
 
 	case "attach":
 		project := fs.Int64("project", 0, "project id")
-		id, code, ok := parseIssueID(fs, args)
+		id, code, ok := parseID(fs, args, "issue")
 		if !ok {
 			return nil, code, false
 		}
@@ -268,6 +270,44 @@ func parseProject(name string, args []string, stderr io.Writer) (command, int, b
 				return "", err
 			}
 			return fmt.Sprintf("%d\n", project.ID), nil
+		}, 0, true
+
+	case "update":
+		nameFlag := fs.String("name", "", "project name")
+		lead := fs.String("lead", "", "lead, blank to clear")
+		repo := fs.String("repo", "", "repository URL, blank to clear")
+		id, code, ok := parseID(fs, args, "project")
+		if !ok {
+			return nil, code, false
+		}
+		var nameValue, leadValue, repoValue *string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "name":
+				nameValue = nameFlag
+			case "lead":
+				leadValue = lead
+			case "repo":
+				repoValue = repo
+			}
+		})
+		if nameValue == nil && leadValue == nil && repoValue == nil {
+			fmt.Fprintln(stderr, "missing name, lead, or repo")
+			fs.Usage()
+			return nil, 2, false
+		}
+		return func(ctx context.Context, db *sql.DB) (string, error) {
+			_, err := store.UpdateProject(ctx, db, id, nameValue, leadValue, repoValue)
+			return "", err
+		}, 0, true
+
+	case "delete":
+		id, code, ok := parseID(fs, args, "project")
+		if !ok {
+			return nil, code, false
+		}
+		return func(ctx context.Context, db *sql.DB) (string, error) {
+			return "", store.DeleteProject(ctx, db, id)
 		}, 0, true
 	}
 	fmt.Fprintf(stderr, "unknown command %q\n", "project "+name)
@@ -395,15 +435,25 @@ func parseArgs(fs *flag.FlagSet, args []string, n int) (code int, ok bool) {
 	return 2, false
 }
 
-func parseIssueID(fs *flag.FlagSet, args []string) (id int64, code int, ok bool) {
-	if code, ok := parseArgs(fs, args, 1); !ok {
-		return 0, code, false
-	}
-	id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
-	if err != nil {
-		fmt.Fprintf(fs.Output(), "issue id %q is not an integer\n", fs.Arg(0))
-		fs.Usage()
+func parseID(fs *flag.FlagSet, args []string, noun string) (id int64, code int, ok bool) {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, 0, false
+		}
 		return 0, 2, false
 	}
-	return id, 0, true
+	switch {
+	case fs.NArg() > 1:
+		fmt.Fprintf(fs.Output(), "unexpected argument %q\n", fs.Arg(1))
+	case fs.NArg() < 1:
+		fmt.Fprintf(fs.Output(), "missing %s id\n", noun)
+	default:
+		id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
+		if err == nil {
+			return id, 0, true
+		}
+		fmt.Fprintf(fs.Output(), "%s id %q is not an integer\n", noun, fs.Arg(0))
+	}
+	fs.Usage()
+	return 0, 2, false
 }

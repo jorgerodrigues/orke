@@ -46,6 +46,10 @@ Statuses are Backlog, Ready, In Progress, Done, and Canceled. Any actor can set 
 
 `orke project create -name NAME [-lead LEAD] [-repo URL]` stores a project and prints its id. The name is required. The lead and the repository URL are optional. The URL is stored and nothing is read from it.
 
+`orke project update [-name NAME] [-lead LEAD] [-repo URL] ID` changes the name, the lead, the repository URL, or any of them. The name is one line and is trimmed. An omitted flag leaves that field unchanged. A blank lead or a blank repository URL clears that field. The URL is stored and nothing is read from it.
+
+`orke project delete ID` removes the project. Issues that were in it stay, with no project. Any actor can update or delete a project. The reference is the id.
+
 `orke issue attach -project PROJECT ID` puts the issue in that project. An issue is in at most one project. A later attach moves it.
 
 `orke skill install` writes this guide into each detected host skill directory and into `~/.agents/skills/orke`. A host is Claude, Cursor, Codex, or Copilot, and it is detected when its home directory exists. The command stamps the version and writes a marker. It refuses to replace a directory it did not write. `orke skill check` compares the installed files with this binary. `--agent NAME` selects one host. The shared directory is still written. `--json` prints one JSON array.
