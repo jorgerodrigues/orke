@@ -1421,24 +1421,25 @@ func TestRunLease(t *testing.T) {
 
 	id := ready()
 	start := time.Now()
-	code, stdout, stderr := run("-db", path, "claim", "-actor", "Ada", id)
-	if code != 0 {
+	code, stdout, stderr := run("-db", path, "claim", "-actor", "Ada", "Door")
+	if code != 0 || stderr != "" {
 		t.Fatalf("default claim = %d, stderr %s", code, stderr)
 	}
-	if !leaseNear(start, stdout, 15*time.Minute) {
+	stamp := parseLeaseLine(t, stdout, "claimed", id, "Ada", "15m")
+	if !leaseNear(start, stamp, 15*time.Minute) {
 		t.Fatalf("default until %q", stdout)
 	}
 
 	id = ready()
 	start = time.Now()
 	code, stdout, stderr = run("-db", path, "claim", "-actor", "Ada", "-lease", "2h", id)
-	if code != 0 {
+	if code != 0 || stderr != "" {
 		t.Fatalf("2h claim = %d, stderr %s", code, stderr)
 	}
-	if !leaseNear(start, stdout, 2*time.Hour) {
+	claimed := parseLeaseLine(t, stdout, "claimed", id, "Ada", "2h")
+	if !leaseNear(start, claimed, 2*time.Hour) {
 		t.Fatalf("2h until %q", stdout)
 	}
-	claimed := strings.TrimSpace(stdout)
 	if code, _, stderr = run("-db", path, "log", "-actor", "Ada", "-body", "working", id); code != 0 || stderr != "" {
 		t.Fatalf("holder log = %d, stderr %q", code, stderr)
 	}
@@ -1460,8 +1461,23 @@ func TestRunLease(t *testing.T) {
 	}
 	start = time.Now()
 	code, stdout, stderr = run("-db", path, "renew", "-actor", "Ada", id)
-	if code != 0 || !leaseNear(start, stdout, 15*time.Minute) {
+	if code != 0 || stderr != "" {
 		t.Fatalf("renew without -lease = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	stamp = parseLeaseLine(t, stdout, "renewed", id, "Ada", "15m")
+	if !leaseNear(start, stamp, 15*time.Minute) {
+		t.Fatalf("renew until %q", stdout)
+	}
+
+	id = ready()
+	start = time.Now()
+	code, stdout, stderr = run("-db", path, "claim", "-actor", "Ada", "-lease", "90m", id)
+	if code != 0 || stderr != "" {
+		t.Fatalf("90m claim = %d, stderr %s", code, stderr)
+	}
+	stamp = parseLeaseLine(t, stdout, "claimed", id, "Ada", "90m")
+	if !leaseNear(start, stamp, 90*time.Minute) {
+		t.Fatalf("90m until %q", stdout)
 	}
 
 	id = ready()
@@ -1545,6 +1561,16 @@ func TestRunLease(t *testing.T) {
 	if code, _, stderr = run("-db", path, "log", "-actor", "Ada", "-lease", "2h", "-body", "nope", id); code != 2 {
 		t.Fatalf("log -lease = %d, stderr %s", code, stderr)
 	}
+}
+
+func parseLeaseLine(t *testing.T, stdout, verb, id, actor, length string) string {
+	t.Helper()
+	prefix := verb + " issue " + id + " as " + actor + " until "
+	suffix := " (" + length + ")\n"
+	if !strings.HasPrefix(stdout, prefix) || !strings.HasSuffix(stdout, suffix) || strings.Count(stdout, "\n") != 1 {
+		t.Fatalf("%s line = %q", verb, stdout)
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(stdout, prefix), suffix)
 }
 
 func leaseNear(start time.Time, stamp string, d time.Duration) bool {
