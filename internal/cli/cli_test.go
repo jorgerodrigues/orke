@@ -221,8 +221,21 @@ func TestRunIssueListLong(t *testing.T) {
 		t.Fatalf("claim = %d, stderr %s", code, stderr)
 	}
 	until = strings.TrimSuffix(until, "\n")
-	if code, _, stderr := run("-db", path, "log", "-actor", "Ada", "-body", "holding", "2"); code != 0 {
+	if code, _, stderr := run("-db", path, "log", "-actor", "Ada", "-body", "holding", "2"); code != 0 || stderr != "" {
 		t.Fatalf("log held = %d, stderr %s", code, stderr)
+	}
+	code, show, stderr := run("-db", path, "issue", "show", "2")
+	if code != 0 {
+		t.Fatalf("show held = %d, stderr %s", code, stderr)
+	}
+	const leaseMarker = "lease: Ada "
+	markerAt := strings.Index(show, leaseMarker)
+	if markerAt < 0 {
+		t.Fatalf("show = %q", show)
+	}
+	until, _, found := strings.Cut(show[markerAt+len(leaseMarker):], "\n")
+	if !found || until == "" {
+		t.Fatalf("show = %q", show)
 	}
 	if code, _, stderr := run("-db", path, "log", "-actor", "Bea", "-body", "first", "3"); code != 0 {
 		t.Fatalf("log noted = %d, stderr %s", code, stderr)
@@ -736,7 +749,7 @@ func TestRunWaiting(t *testing.T) {
 		t.Fatalf("waiting = %d, stderr %s", code, stderr)
 	}
 	code, stdout, stderr := run("-db", path, "issue", "show", "1")
-	if code != 0 || !strings.Contains(stdout, "status: Waiting\n") || strings.Contains(stdout, "lease:") || !strings.Contains(stdout, "    review\n") {
+	if code != 0 || !strings.Contains(stdout, "status: Waiting\n") || strings.Contains(stdout, "lease:") || strings.Contains(stdout, "\torke\n") || !strings.Contains(stdout, "    review\n") {
 		t.Fatalf("show waiting = %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
 	if code, _, stderr := run("-db", path, "claim", "-actor", "Ada", "1"); code != 1 || !strings.Contains(stderr, "not ready") {
@@ -797,21 +810,21 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"Run `orke issue list -long` to tell an untouched issue from one with a lease or a log. Then run `orke issue show ID` for every issue that is not Done or Canceled. Read the title, the description, and the log. Pick the issue that most advances the work. There is no queue. There is no block.\n" +
 	"\n" +
-	"The issue must be Ready. Claim it by name. Claiming sets In Progress and holds the lease for 15 minutes. Leave Waiting alone. Waiting is paused on a person, a review, or an external step, and another agent must not pick it up.\n" +
+	"The issue must be Ready. Claim it by name. Claiming sets In Progress and holds a lease. The default lease is 15 minutes. `-lease` sets a Go duration from 1 minute to 12 hours. A pause longer than a working session is Waiting, not a lease. Leave Waiting alone. Waiting is paused on a person, a review, or an external step, and another agent must not pick it up.\n" +
 	"\n" +
 	"Write the log as the work goes.\n" +
 	"\n" +
-	"`orke claim -actor NAME ISSUE` takes the lease. ISSUE is an id, or a title when that title matches one issue. One actor can hold any number of leases.\n" +
+	"`orke claim -actor NAME [-lease DURATION] ISSUE` takes the lease. ISSUE is an id, or a title when that title matches one issue. One actor can hold any number of leases.\n" +
 	"\n" +
-	"`orke renew -actor NAME ISSUE` starts a fresh 15 minutes from now. The actor must hold the lease.\n" +
+	"`orke renew -actor NAME [-lease DURATION] ISSUE` starts the lease from now. The actor must hold the lease. Renew without `-lease` is 15 minutes from now, and that can shorten a longer lease.\n" +
 	"\n" +
-	"`orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it. When a lease runs out, the issue returns to Ready and the log stays. Expiry does not set Waiting.\n" +
+	"`orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it. When a lease runs out, the issue returns to Ready and the log stays. Expiry appends one line from the actor orke. Expiry does not set Waiting.\n" +
 	"\n" +
 	"## The log\n" +
 	"\n" +
 	"Every issue has a log from the moment it is created. Each entry is an actor name, a time, and a Markdown body. The log is the conversation about that work. Any actor can write an entry.\n" +
 	"\n" +
-	"`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry. The body is stored as given.\n" +
+	"`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry. The body is stored as given. A log by the actor who holds the lease moves the expiry to 15 minutes from now when that is later. A longer lease is left as it is. A log by someone who does not hold the lease still writes the entry and prints one warning.\n" +
 	"\n" +
 	"## Done stays Done\n" +
 	"\n" +
@@ -1250,4 +1263,169 @@ func TestRunSkillUsageWritesNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunLease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	ready := func() string {
+		t.Helper()
+		code, stdout, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "body")
+		if code != 0 {
+			t.Fatalf("create = %d, stderr %s", code, stderr)
+		}
+		id := strings.TrimSpace(stdout)
+		if code, _, stderr = run("-db", path, "status", "-actor", "Ada", "-status", "Ready", id); code != 0 {
+			t.Fatalf("ready = %d, stderr %s", code, stderr)
+		}
+		return id
+	}
+
+	id := ready()
+	start := time.Now()
+	code, stdout, stderr := run("-db", path, "claim", "-actor", "Ada", id)
+	if code != 0 {
+		t.Fatalf("default claim = %d, stderr %s", code, stderr)
+	}
+	if !leaseNear(start, stdout, 15*time.Minute) {
+		t.Fatalf("default until %q", stdout)
+	}
+
+	id = ready()
+	start = time.Now()
+	code, stdout, stderr = run("-db", path, "claim", "-actor", "Ada", "-lease", "2h", id)
+	if code != 0 {
+		t.Fatalf("2h claim = %d, stderr %s", code, stderr)
+	}
+	if !leaseNear(start, stdout, 2*time.Hour) {
+		t.Fatalf("2h until %q", stdout)
+	}
+	claimed := strings.TrimSpace(stdout)
+	if code, _, stderr = run("-db", path, "log", "-actor", "Ada", "-body", "working", id); code != 0 || stderr != "" {
+		t.Fatalf("holder log = %d, stderr %q", code, stderr)
+	}
+	code, show, stderr := run("-db", path, "issue", "show", id)
+	if code != 0 || !strings.Contains(show, "lease: Ada "+claimed+"\n") {
+		t.Fatalf("show after holder log = %d, stdout %q, stderr %s", code, show, stderr)
+	}
+	if code, stdout, stderr = run("-db", path, "log", "-actor", "Bea", "-body", "    go test ./...\n", id); code != 0 || stdout != "" || stderr != "warning: Bea does not hold the lease\n" {
+		t.Fatalf("non-holder log = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, show, stderr = run("-db", path, "issue", "show", id)
+	if code != 0 || !strings.Contains(show, "lease: Ada "+claimed+"\n") || !strings.Contains(show, "    go test ./...\n") {
+		t.Fatalf("show after warning = %d, stdout %q, stderr %s", code, show, stderr)
+	}
+
+	id = ready()
+	if code, _, stderr = run("-db", path, "claim", "-actor", "Ada", "-lease", "2h", id); code != 0 {
+		t.Fatalf("claim for renew = %d, stderr %s", code, stderr)
+	}
+	start = time.Now()
+	code, stdout, stderr = run("-db", path, "renew", "-actor", "Ada", id)
+	if code != 0 || !leaseNear(start, stdout, 15*time.Minute) {
+		t.Fatalf("renew without -lease = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+
+	id = ready()
+	for _, args := range [][]string{
+		{"-lease", "30s"},
+		{"-lease", "13h"},
+		{"-lease", "0s"},
+		{"-lease=-1m"},
+	} {
+		code, stdout, stderr = run(append([]string{"-db", path, "claim", "-actor", "Ada"}, append(args, id)...)...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, store.ErrLease.Error()) {
+			t.Fatalf("claim %q = %d, stdout %q, stderr %q", args, code, stdout, stderr)
+		}
+	}
+	code, show, stderr = run("-db", path, "issue", "show", id)
+	if code != 0 || !strings.Contains(show, "status: Ready\n") || strings.Contains(show, "lease:") {
+		t.Fatalf("show after rejected lease = %d, stdout %q, stderr %s", code, show, stderr)
+	}
+
+	id = ready()
+	if code, _, stderr = run("-db", path, "claim", "-actor", "Ada", "-lease", "2h", id); code != 0 {
+		t.Fatalf("claim before near log = %d, stderr %s", code, stderr)
+	}
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET lease_until = ? WHERE id = ?`, time.Now().Add(time.Minute).UTC().UnixNano(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	if code, _, stderr = run("-db", path, "log", "-actor", "Ada", "-body", "still", id); code != 0 || stderr != "" {
+		t.Fatalf("near log = %d, stderr %q", code, stderr)
+	}
+	code, show, stderr = run("-db", path, "issue", "show", id)
+	if code != 0 {
+		t.Fatalf("show near = %d, stderr %s", code, stderr)
+	}
+	if !leaseNear(start, leaseStamp(t, show), 15*time.Minute) {
+		t.Fatalf("near until %q", show)
+	}
+
+	id = ready()
+	if code, _, stderr = run("-db", path, "claim", "-actor", "Ada", id); code != 0 {
+		t.Fatalf("claim before release = %d, stderr %s", code, stderr)
+	}
+	if code, stdout, stderr = run("-db", path, "release", "-actor", "Bea", id); code != 0 || stdout != "" {
+		t.Fatalf("release = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	code, show, stderr = run("-db", path, "issue", "show", id)
+	if code != 0 || !strings.Contains(show, "status: Ready\n") || strings.Contains(show, "expired") || strings.Contains(show, "\torke\n") {
+		t.Fatalf("show release = %d, stdout %q, stderr %s", code, show, stderr)
+	}
+
+	id = ready()
+	if code, _, stderr = run("-db", path, "claim", "-actor", "Ada", id); code != 0 {
+		t.Fatalf("claim before expiry = %d, stderr %s", code, stderr)
+	}
+	db, err = store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET lease_until = ? WHERE id = ?`, time.Now().Add(-time.Second).UTC().UnixNano(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	code, show, stderr = run("-db", path, "issue", "show", id)
+	if code != 0 || !strings.Contains(show, "status: Ready\n") || strings.Contains(show, "lease:") || strings.Count(show, "\torke\n") != 1 || !strings.Contains(show, "lease for Ada expired; returned to Ready\n") {
+		t.Fatalf("show expired = %d, stdout %q, stderr %s", code, show, stderr)
+	}
+	code, show, stderr = run("-db", path, "issue", "show", id)
+	if code != 0 || strings.Count(show, "\torke\n") != 1 {
+		t.Fatalf("second show expired = %d, stdout %q, stderr %s", code, show, stderr)
+	}
+
+	if code, _, stderr = run("-db", path, "log", "-actor", "Ada", "-lease", "2h", "-body", "nope", id); code != 2 {
+		t.Fatalf("log -lease = %d, stderr %s", code, stderr)
+	}
+}
+
+func leaseNear(start time.Time, stamp string, d time.Duration) bool {
+	until, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(stamp))
+	if err != nil {
+		return false
+	}
+	return !until.Before(start.Add(d)) && !until.After(time.Now().Add(d))
+}
+
+func leaseStamp(t *testing.T, show string) string {
+	t.Helper()
+	const marker = "lease: Ada "
+	at := strings.Index(show, marker)
+	if at < 0 {
+		t.Fatalf("show = %q", show)
+	}
+	stamp, _, found := strings.Cut(show[at+len(marker):], "\n")
+	if !found {
+		t.Fatalf("show = %q", show)
+	}
+	return stamp
 }
