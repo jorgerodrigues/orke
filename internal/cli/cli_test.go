@@ -83,6 +83,144 @@ func TestRunOpensDefaultDatabase(t *testing.T) {
 	}
 }
 
+func TestRunORKE_DBOpensThatFile(t *testing.T) {
+	config := isolatedConfigDir(t)
+	path := filepath.Join(t.TempDir(), "from-env.db")
+	t.Setenv("ORKE_DB", path)
+
+	code, stdout, stderr := run("issue", "list")
+	if code != 0 || stdout != "" {
+		t.Fatalf("Run(issue list) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(config, "orke", "orke.db")); !os.IsNotExist(err) {
+		t.Fatalf("ORKE_DB created the default database: %v", err)
+	}
+
+	t.Setenv("ORKE_DB", "")
+	code, stdout, stderr = run("issue", "list")
+	if code != 0 || stdout != "" {
+		t.Fatalf("empty ORKE_DB = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(config, "orke", "orke.db")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunDBFlagOverridesORKE_DB(t *testing.T) {
+	isolatedConfigDir(t)
+	envPath := filepath.Join(t.TempDir(), "env.db")
+	flagPath := filepath.Join(t.TempDir(), "flag.db")
+	t.Setenv("ORKE_DB", envPath)
+
+	code, stdout, stderr := run("-db", flagPath, "issue", "list")
+	if code != 0 || stdout != "" {
+		t.Fatalf("Run(-db issue list) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(flagPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(envPath); !os.IsNotExist(err) {
+		t.Fatalf("-db created the ORKE_DB file: %v", err)
+	}
+
+	flagPath = filepath.Join(t.TempDir(), "flag-after.db")
+	code, stdout, stderr = run("issue", "list", "-db", flagPath)
+	if code != 0 || stdout != "" {
+		t.Fatalf("Run(issue list -db) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(flagPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(envPath); !os.IsNotExist(err) {
+		t.Fatalf("-db after the command created the ORKE_DB file: %v", err)
+	}
+}
+
+func TestRunDBFlagAfterSubcommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+
+	code, stdout, stderr := run("issue", "list", "-db", path)
+	if code != 0 || stdout != "" {
+		t.Fatalf("Run(issue list -db) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunDifferingDBFlagsExit2(t *testing.T) {
+	a := filepath.Join(t.TempDir(), "a.db")
+	b := filepath.Join(t.TempDir(), "b.db")
+	cases := [][]string{
+		{"-db", a, "-db", b, "issue", "list"},
+		{"-db", a, "issue", "list", "-db", b},
+		{"issue", "list", "-db", a, "-db", b},
+	}
+	for _, args := range cases {
+		code, stdout, stderr := run(args...)
+		if code != 2 || stdout != "" {
+			t.Fatalf("Run(%q) = %d, stdout %q, stderr %s", args, code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, a) || !strings.Contains(stderr, b) {
+			t.Fatalf("stderr = %q, want both paths", stderr)
+		}
+		if strings.Count(stderr, "(default ") > 1 {
+			t.Fatalf("stderr repeats the default: %q", stderr)
+		}
+		for _, path := range []string{a, b} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("Run(%q) created %s: %v", args, path, err)
+			}
+		}
+	}
+
+	code, stdout, stderr := run("-db", a, "issue", "list", "-db", a)
+	if code != 0 || stdout != "" {
+		t.Fatalf("Run(same -db twice) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(b); !os.IsNotExist(err) {
+		t.Fatalf("same -db created the other file: %v", err)
+	}
+}
+
+func TestRunGuideAndSkillSkipDatabaseWhenEnvSet(t *testing.T) {
+	home := isolatedHome(t)
+	path := filepath.Join(t.TempDir(), "env.db")
+	t.Setenv("ORKE_DB", path)
+	if err := os.Mkdir(filepath.Join(home, ".cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := run("guide")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "# orke\n") {
+		t.Fatalf("Run(guide) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("guide", "-db", path)
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "# orke\n") {
+		t.Fatalf("Run(guide -db) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	code, _, stderr = run("skill", "check")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("skill check created %s: %v", path, err)
+	}
+	code, _, stderr = run("skill", "install", "-db", path)
+	if code != 0 {
+		t.Fatalf("Run(skill install -db) = %d, stderr %s", code, stderr)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("guide or skill created %s: %v", path, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "orke", "orke.db")); !os.IsNotExist(err) {
+		t.Fatalf("guide or skill created the default database: %v", err)
+	}
+}
+
 func TestRunHelpDoesNotCreateDatabase(t *testing.T) {
 	config := isolatedConfigDir(t)
 	var stdout, stderr bytes.Buffer
@@ -108,6 +246,7 @@ func isolatedConfigDir(t *testing.T) string {
 	t.Setenv("HOME", dir)
 	t.Setenv("AppData", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("ORKE_DB", "")
 	config, err := os.UserConfigDir()
 	if err != nil {
 		t.Fatal(err)
@@ -854,7 +993,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"`orke skill install` writes this guide into each detected host skill directory and into `~/.agents/skills/orke`. A host is Claude, Cursor, Codex, or Copilot, and it is detected when its home directory exists. The command stamps the version and writes a marker. It refuses to replace a directory it did not write. `orke skill check` compares the installed files with this binary. `--agent NAME` selects one host. The shared directory is still written. `--json` prints one JSON array.\n" +
 	"\n" +
-	"`-db path` selects the SQLite file and goes before the command. The default file is `orke/orke.db` under the user config directory.\n" +
+	"`-db path` selects the SQLite file. It can come before the command or after it. When `-db` is omitted and `ORKE_DB` is set and not empty, that path is the file. The default file is `orke/orke.db` under the user config directory.\n" +
 	"\n" +
 	"A usage error exits 2. A database error or an absent id exits 1.\n"
 

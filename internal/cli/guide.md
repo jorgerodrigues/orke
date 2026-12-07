@@ -54,6 +54,6 @@ Statuses are Backlog, Ready, In Progress, Waiting, Done, and Canceled. Any actor
 
 `orke skill install` writes this guide into each detected host skill directory and into `~/.agents/skills/orke`. A host is Claude, Cursor, Codex, or Copilot, and it is detected when its home directory exists. The command stamps the version and writes a marker. It refuses to replace a directory it did not write. `orke skill check` compares the installed files with this binary. `--agent NAME` selects one host. The shared directory is still written. `--json` prints one JSON array.
 
-`-db path` selects the SQLite file and goes before the command. The default file is `orke/orke.db` under the user config directory.
+`-db path` selects the SQLite file. It can come before the command or after it. When `-db` is omitted and `ORKE_DB` is set and not empty, that path is the file. The default file is `orke/orke.db` under the user config directory.
 
 A usage error exits 2. A database error or an absent id exits 1.

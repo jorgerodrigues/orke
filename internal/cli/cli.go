@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -38,21 +39,73 @@ Run orke guide for how an agent uses orke.
 
 type command func(ctx context.Context, db *sql.DB) (string, error)
 
-// Run executes one invocation. args are the arguments after the program name.
-func Run(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("orke", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+type dbFlag struct {
+	value string
+	set   bool
+}
 
-	defaultPath, defaultErr := store.DefaultPath()
-	dbHelp := "SQLite file"
-	if defaultErr == nil {
-		dbHelp = "SQLite file (default " + defaultPath + ")"
+func (f *dbFlag) String() string { return f.value }
+
+func (f *dbFlag) Set(s string) error {
+	if f.set && s != f.value {
+		return fmt.Errorf("conflicts with -db %q", f.value)
 	}
-	dbFlag := fs.String("db", "", dbHelp)
+	f.set = true
+	f.value = s
+	return nil
+}
+
+func mergeDB(root, sub dbFlag) (dbFlag, error) {
+	if root.set && sub.set && root.value != sub.value {
+		return dbFlag{}, fmt.Errorf("-db %q and -db %q differ", root.value, sub.value)
+	}
+	if root.set {
+		return root, nil
+	}
+	return sub, nil
+}
+
+func resolveDBPath(f dbFlag, env, fallback string, fallbackErr error) (string, error) {
+	if f.set && f.value != "" {
+		return f.value, nil
+	}
+	if env != "" {
+		return env, nil
+	}
+	if fallbackErr != nil {
+		return "", fallbackErr
+	}
+	return fallback, nil
+}
+
+func dbHelpText(env, fallback string, fallbackErr error) string {
+	shown := fallback
+	if env != "" {
+		shown = env
+	}
+	if env == "" && fallbackErr != nil {
+		return "the SQLite file at `path`"
+	}
+	return "the SQLite file at `path` (default " + shown + ")"
+}
+
+func newFlagSet(name string, stderr io.Writer, db *dbFlag, dbHelp string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Var(db, "db", dbHelp)
 	fs.Usage = func() {
 		fmt.Fprint(stderr, usage)
 		fs.PrintDefaults()
 	}
+	return fs
+}
+
+func Run(args []string, stdout, stderr io.Writer) int {
+	defaultPath, defaultErr := store.DefaultPath()
+	envDB := os.Getenv("ORKE_DB")
+	dbHelp := dbHelpText(envDB, defaultPath, defaultErr)
+	var root dbFlag
+	fs := newFlagSet("orke", stderr, &root, dbHelp)
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -62,35 +115,36 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	rest := fs.Args()
 	if len(rest) >= 1 && rest[0] == "guide" {
-		gfs := flag.NewFlagSet("orke guide", flag.ContinueOnError)
-		gfs.SetOutput(stderr)
-		gfs.Usage = func() {
-			fmt.Fprint(stderr, usage)
-			gfs.PrintDefaults()
-		}
+		var sub dbFlag
+		gfs := newFlagSet("orke guide", stderr, &sub, dbHelp)
 		if code, ok := parseArgs(gfs, rest[1:], 0); !ok {
 			return code
+		}
+		if _, err := mergeDB(root, sub); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
 		}
 		fmt.Fprint(stdout, guideText)
 		return 0
 	}
 	if len(rest) >= 2 && rest[0] == "skill" {
-		return runSkill(rest[1], rest[2:], stdout, stderr)
+		return runSkill(rest[1], rest[2:], stdout, stderr, &root, dbHelp)
 	}
 	var (
 		cmd  command
+		sub  dbFlag
 		code int
 		ok   bool
 	)
 	switch {
 	case len(rest) >= 2 && rest[0] == "issue":
-		cmd, code, ok = parseIssue(rest[1], rest[2:], stderr)
+		cmd, code, ok = parseIssue(rest[1], rest[2:], stderr, &sub, dbHelp)
 	case len(rest) >= 2 && rest[0] == "project":
-		cmd, code, ok = parseProject(rest[1], rest[2:], stderr)
+		cmd, code, ok = parseProject(rest[1], rest[2:], stderr, &sub, dbHelp)
 	case len(rest) >= 1 && (rest[0] == "claim" || rest[0] == "renew" || rest[0] == "release" || rest[0] == "log"):
-		cmd, code, ok = parseActorCommand(rest[0], rest[1:], stderr)
+		cmd, code, ok = parseActorCommand(rest[0], rest[1:], stderr, &sub, dbHelp)
 	case len(rest) >= 1 && rest[0] == "status":
-		cmd, code, ok = parseStatusCommand(rest[1:], stderr)
+		cmd, code, ok = parseStatusCommand(rest[1:], stderr, &sub, dbHelp)
 	default:
 		if len(rest) > 0 {
 			fmt.Fprintf(stderr, "unknown command %q\n", rest[0])
@@ -102,13 +156,15 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	path := *dbFlag
-	if path == "" {
-		if defaultErr != nil {
-			fmt.Fprintf(stderr, "database path: %v\n", defaultErr)
-			return 1
-		}
-		path = defaultPath
+	chosen, err := mergeDB(root, sub)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	path, err := resolveDBPath(chosen, envDB, defaultPath, defaultErr)
+	if err != nil {
+		fmt.Fprintf(stderr, "database path: %v\n", err)
+		return 1
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -136,13 +192,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func parseIssue(name string, args []string, stderr io.Writer) (command, int, bool) {
-	fs := flag.NewFlagSet("orke issue "+name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		fmt.Fprint(stderr, usage)
-		fs.PrintDefaults()
-	}
+func parseIssue(name string, args []string, stderr io.Writer, db *dbFlag, dbHelp string) (command, int, bool) {
+	fs := newFlagSet("orke issue "+name, stderr, db, dbHelp)
 
 	switch name {
 	case "create":
@@ -253,13 +304,8 @@ func parseIssue(name string, args []string, stderr io.Writer) (command, int, boo
 	return nil, 2, false
 }
 
-func parseProject(name string, args []string, stderr io.Writer) (command, int, bool) {
-	fs := flag.NewFlagSet("orke project "+name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		fmt.Fprint(stderr, usage)
-		fs.PrintDefaults()
-	}
+func parseProject(name string, args []string, stderr io.Writer, db *dbFlag, dbHelp string) (command, int, bool) {
+	fs := newFlagSet("orke project "+name, stderr, db, dbHelp)
 	switch name {
 	case "create":
 		nameFlag := fs.String("name", "", "project name")
@@ -319,13 +365,8 @@ func parseProject(name string, args []string, stderr io.Writer) (command, int, b
 	return nil, 2, false
 }
 
-func parseActorCommand(name string, args []string, stderr io.Writer) (command, int, bool) {
-	fs := flag.NewFlagSet("orke "+name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		fmt.Fprint(stderr, usage)
-		fs.PrintDefaults()
-	}
+func parseActorCommand(name string, args []string, stderr io.Writer, db *dbFlag, dbHelp string) (command, int, bool) {
+	fs := newFlagSet("orke "+name, stderr, db, dbHelp)
 	actor := fs.String("actor", "", "display name")
 	var body *string
 	var lease *time.Duration
@@ -384,13 +425,8 @@ func parseActorCommand(name string, args []string, stderr io.Writer) (command, i
 	return nil, 2, false
 }
 
-func parseStatusCommand(args []string, stderr io.Writer) (command, int, bool) {
-	fs := flag.NewFlagSet("orke status", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		fmt.Fprint(stderr, usage)
-		fs.PrintDefaults()
-	}
+func parseStatusCommand(args []string, stderr io.Writer, db *dbFlag, dbHelp string) (command, int, bool) {
+	fs := newFlagSet("orke status", stderr, db, dbHelp)
 	actor := fs.String("actor", "", "display name")
 	status := fs.String("status", "", "Backlog, Ready, In Progress, Waiting, Done, or Canceled")
 	note := fs.String("note", "", "optional note when canceling or waiting")
