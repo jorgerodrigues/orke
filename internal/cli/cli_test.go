@@ -736,7 +736,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"## How to choose and claim\n" +
 	"\n" +
-	"Run `orke issue list -long` to tell an untouched issue from one with a lease or a log. The line is the id, the status, the title, the lease actor, the lease expiry, and the log count, separated by tabs. An empty actor and an empty expiry mean there is no lease. A log count of 0 means there are no log entries. Then run `orke issue show ID`. Read the title, the description, and the log. Pick the issue that most advances the work. There is no queue. There is no block.\n" +
+	"Run `orke issue list -long` to tell an untouched issue from one with a lease or a log. Then run `orke issue show ID` for every issue that is not Done or Canceled. Read the title, the description, and the log. Pick the issue that most advances the work. There is no queue. There is no block.\n" +
 	"\n" +
 	"The issue must be Ready. Claim it by name. Claiming sets In Progress and holds the lease for 15 minutes. Leave Waiting alone. Waiting is paused on a person, a review, or an external step, and another agent must not pick it up.\n" +
 	"\n" +
