@@ -662,6 +662,65 @@ func TestRunClaimRenewReleaseAndLog(t *testing.T) {
 	}
 }
 
+func TestRunRejectsActorLineBreaks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, _, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "stuck"); code != 0 {
+		t.Fatalf("create = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "status", "-actor", "Ada", "-status", "Ready", "1"); code != 0 {
+		t.Fatalf("ready = %d, stderr %s", code, stderr)
+	}
+
+	const ready = "1\tReady\tDoor\n"
+	for _, actor := range []string{"Ada\tBea", "Ada\nBea", "Ada\rBea"} {
+		for _, args := range [][]string{
+			{"claim", "-actor", actor, "1"},
+			{"renew", "-actor", actor, "1"},
+			{"release", "-actor", actor, "1"},
+			{"log", "-actor", actor, "-body", "note", "1"},
+			{"status", "-actor", actor, "-status", "In Progress", "1"},
+		} {
+			code, stdout, stderr := run(append([]string{"-db", path}, args...)...)
+			if code != 2 || stdout != "" {
+				t.Fatalf("Run(%q) = %d, stdout %q, stderr %s", args, code, stdout, stderr)
+			}
+		}
+		if code, stdout, stderr := run("-db", path, "issue", "list"); code != 0 || stdout != ready {
+			t.Fatalf("after %q list = %d, stdout %q, stderr %s", actor, code, stdout, stderr)
+		}
+	}
+
+	if code, _, stderr := run("-db", path, "claim", "-actor", "Ada Bea", "1"); code != 0 {
+		t.Fatalf("claim = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "log", "-actor", "Ada Bea", "-body", "note", "1"); code != 0 {
+		t.Fatalf("log = %d, stderr %s", code, stderr)
+	}
+	code, stdout, stderr := run("-db", path, "issue", "show", "1")
+	if code != 0 || !strings.Contains(stdout, "lease: Ada Bea ") || !strings.Contains(stdout, "\tAda Bea\nnote\n") {
+		t.Fatalf("show = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET lease_actor = ? WHERE id = 1`, "Ada\nBea"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, stdout, stderr := run("-db", path, "issue", "list"); code != 0 || stdout != "1\tIn Progress\tDoor\n" {
+		t.Fatalf("list stored = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "list", "-long")
+	if code != 0 || !strings.Contains(stdout, "Ada\nBea") || !strings.Contains(stdout, "\tDoor\t") {
+		t.Fatalf("list -long stored = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+}
+
 func TestRunWaiting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orke.db")
 	if code, _, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "stuck"); code != 0 {
