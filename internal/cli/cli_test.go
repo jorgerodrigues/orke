@@ -20,7 +20,13 @@ import (
 
 func run(args ...string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	code = Run(args, &out, &errOut)
+	code = Run(args, strings.NewReader(""), &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func runIn(stdin string, args ...string) (code int, stdout, stderr string) {
+	var out, errOut bytes.Buffer
+	code = Run(args, strings.NewReader(stdin), &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 
@@ -225,7 +231,7 @@ func TestRunHelpDoesNotCreateDatabase(t *testing.T) {
 	config := isolatedConfigDir(t)
 	var stdout, stderr bytes.Buffer
 
-	code := Run([]string{"-h"}, &stdout, &stderr)
+	code := Run([]string{"-h"}, strings.NewReader(""), &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("Run() = %d, stderr %s", code, stderr.String())
 	}
@@ -963,7 +969,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"Every issue has a log from the moment it is created. Each entry is an actor name, a time, and a Markdown body. The log is the conversation about that work. Any actor can write an entry.\n" +
 	"\n" +
-	"`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry. The body is stored as given. A log by the actor who holds the lease moves the expiry to 15 minutes from now when that is later. A longer lease is left as it is. A log on Ready or In Progress by an actor who does not hold the lease still writes the entry and prints one warning. A log on Waiting, Backlog, or Done writes the entry and prints no warning.\n" +
+	"`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry. The body is stored as given. `-body -` reads stdin until EOF. `-body-file PATH` reads the file. Passing `-body` and `-body-file` together is a usage error. A missing file is a usage error and names the path. A log by the actor who holds the lease moves the expiry to 15 minutes from now when that is later. A longer lease is left as it is. A log on Ready or In Progress by an actor who does not hold the lease still writes the entry and prints one warning. A log on Waiting, Backlog, or Done writes the entry and prints no warning.\n" +
 	"\n" +
 	"## Done stays Done\n" +
 	"\n" +
@@ -973,13 +979,13 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"## Commands\n" +
 	"\n" +
-	"`orke issue create -title T -description D` stores an issue and prints its id. The title is one line and is trimmed. The description is Markdown and is stored as given. A new issue starts in Backlog.\n" +
+	"`orke issue create -title T -description D` stores an issue and prints its id. The title is one line and is trimmed. The description is Markdown and is stored as given. `-description -` reads stdin until EOF. `-description-file PATH` reads the file. Passing `-description` and `-description-file` together is a usage error. A missing file is a usage error and names the path. A new issue starts in Backlog.\n" +
 	"\n" +
 	"`orke issue list` prints one line per issue, ordered by id. Each line is the id, the status, and the title, separated by tabs.\n" +
 	"\n" +
 	"`orke issue show ID` prints the id, the status, the title, the description, and the log. When the issue is in a project, the output includes that project id.\n" +
 	"\n" +
-	"`orke issue update [-title T] [-description D] ID` changes the title, the description, or both. The title is one line and is trimmed. The description is stored as given. A description that is blank after trimming is rejected.\n" +
+	"`orke issue update [-title T] [-description D] ID` changes the title, the description, or both. The title is one line and is trimmed. The description is stored as given. A description that is blank after trimming is rejected. `-description -` reads stdin until EOF. `-description-file PATH` reads the file. Passing `-description` and `-description-file` together is a usage error. A missing file is a usage error and names the path.\n" +
 	"\n" +
 	"`orke issue delete ID` removes the issue and its log. Any actor can update or delete an issue. The reference is the id.\n" +
 	"\n" +
@@ -1646,5 +1652,158 @@ func TestRunLogWarningFollowsStatus(t *testing.T) {
 		if code != 0 || !strings.Contains(show, tc.body+"\n") {
 			t.Fatalf("show %s = %d, stdout %q, stderr %s", tc.body, code, show, stderr)
 		}
+	}
+}
+
+func TestRunLogBodyFromStdin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, stdout, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "stuck"); code != 0 || stdout != "1\n" || stderr != "" {
+		t.Fatalf("create = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr := runIn("  hello from stdin\n", "-db", path, "log", "-actor", "Ada", "-body", "-", "1")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("log = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "1")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "  hello from stdin\n") {
+		t.Fatalf("show = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestRunLogBodyFromFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "orke.db")
+	body := filepath.Join(dir, "body.md")
+	writeFile(t, body, "file body\n")
+	if code, stdout, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "stuck"); code != 0 || stdout != "1\n" || stderr != "" {
+		t.Fatalf("create = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr := run("-db", path, "log", "-actor", "Ada", "-body-file", body, "1")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("log = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "1")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "file body\n") {
+		t.Fatalf("show = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestRunMarkdownBothFlags(t *testing.T) {
+	t.Run("log", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "orke.db")
+		file := filepath.Join(dir, "body.md")
+		code, stdout, stderr := run("-db", path, "log", "-actor", "Ada", "-body", "TEXT", "-body-file", file, "1")
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "both -body and -body-file") {
+			t.Fatalf("log = %d, stdout %q, stderr %q", code, stdout, stderr)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("database: %v", err)
+		}
+	})
+	t.Run("issue create", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "orke.db")
+		file := filepath.Join(dir, "description.md")
+		code, stdout, stderr := run("-db", path, "issue", "create", "-title", "T", "-description", "TEXT", "-description-file", file)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "both -description and -description-file") {
+			t.Fatalf("create = %d, stdout %q, stderr %q", code, stdout, stderr)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("database: %v", err)
+		}
+	})
+}
+
+func TestRunMarkdownMissingFile(t *testing.T) {
+	t.Run("log", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "orke.db")
+		file := filepath.Join(dir, "missing.md")
+		code, stdout, stderr := run("-db", path, "log", "-actor", "Ada", "-body-file", file, "1")
+		if code != 2 || stdout != "" || !strings.Contains(stderr, file) {
+			t.Fatalf("log = %d, stdout %q, stderr %q", code, stdout, stderr)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("database: %v", err)
+		}
+	})
+	t.Run("issue create", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "orke.db")
+		file := filepath.Join(dir, "missing.md")
+		code, stdout, stderr := run("-db", path, "issue", "create", "-title", "T", "-description-file", file)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, file) {
+			t.Fatalf("create = %d, stdout %q, stderr %q", code, stdout, stderr)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("database: %v", err)
+		}
+	})
+}
+
+func TestRunDescriptionFileKeepsLeadingSpace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "orke.db")
+	file := filepath.Join(dir, "description.md")
+	writeFile(t, file, " leading")
+
+	code, stdout, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description-file", file)
+	if code != 0 || stdout != "1\n" || stderr != "" {
+		t.Fatalf("create = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "1")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "description:\n leading\n") {
+		t.Fatalf("show create = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	if code, stdout, stderr = run("-db", path, "issue", "create", "-title", "Window", "-description", "plain"); code != 0 || stdout != "2\n" || stderr != "" {
+		t.Fatalf("create plain = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "update", "-description-file", file, "2")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("update = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "2")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "description:\n leading\n") || strings.Contains(stdout, "description:\nplain\n") {
+		t.Fatalf("show update = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestRunLogRejectsWhitespaceStdin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, stdout, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "stuck"); code != 0 || stdout != "1\n" || stderr != "" {
+		t.Fatalf("create = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	_, before, errOut := run("-db", path, "issue", "show", "1")
+	if errOut != "" {
+		t.Fatalf("show before = stderr %q", errOut)
+	}
+	code, stdout, stderr := runIn(" \n\t", "-db", path, "log", "-actor", "Ada", "-body", "-", "1")
+	if code != 2 || stdout != "" {
+		t.Fatalf("log = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "1")
+	if code != 0 || stderr != "" || stdout != before {
+		t.Fatalf("show = %d, stdout %q, want %q, stderr %q", code, stdout, before, stderr)
+	}
+}
+
+func TestRunLogRejectsEmptyStdin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, stdout, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "stuck"); code != 0 || stdout != "1\n" || stderr != "" {
+		t.Fatalf("create = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	_, before, errOut := run("-db", path, "issue", "show", "1")
+	if errOut != "" {
+		t.Fatalf("show before = stderr %q", errOut)
+	}
+	code, stdout, stderr := runIn("", "-db", path, "log", "-actor", "Ada", "-body", "-", "1")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "required") {
+		t.Fatalf("log = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "1")
+	if code != 0 || stderr != "" || stdout != before {
+		t.Fatalf("show = %d, stdout %q, want %q, stderr %q", code, stdout, before, stderr)
 	}
 }

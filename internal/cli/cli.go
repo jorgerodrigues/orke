@@ -16,10 +16,10 @@ import (
 	"github.com/jorgerodrigues/orke/internal/store"
 )
 
-const usage = `usage: orke [-db path] issue create -title T -description D
+const usage = `usage: orke [-db path] issue create -title T (-description TEXT | -description-file PATH)
        orke [-db path] issue list [-long]
        orke [-db path] issue show ID
-       orke [-db path] issue update [-title T] [-description D] ID
+       orke [-db path] issue update [-title T] [-description TEXT | -description-file PATH] ID
        orke [-db path] issue delete ID
        orke [-db path] issue attach -project PROJECT ID
        orke [-db path] project create -name NAME [-lead LEAD] [-repo URL]
@@ -28,7 +28,7 @@ const usage = `usage: orke [-db path] issue create -title T -description D
        orke [-db path] claim -actor NAME [-lease DURATION] ISSUE
        orke [-db path] renew -actor NAME [-lease DURATION] ISSUE
        orke [-db path] release -actor NAME ISSUE
-       orke [-db path] log -actor NAME -body MARKDOWN ISSUE
+       orke [-db path] log -actor NAME (-body TEXT | -body-file PATH) ISSUE
        orke [-db path] status -actor NAME -status STATUS [-note TEXT] ISSUE
        orke guide
        orke skill install [--agent NAME] [--json]
@@ -100,7 +100,7 @@ func newFlagSet(name string, stderr io.Writer, db *dbFlag, dbHelp string) *flag.
 	return fs
 }
 
-func Run(args []string, stdout, stderr io.Writer) int {
+func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defaultPath, defaultErr := store.DefaultPath()
 	envDB := os.Getenv("ORKE_DB")
 	dbHelp := dbHelpText(envDB, defaultPath, defaultErr)
@@ -138,11 +138,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	)
 	switch {
 	case len(rest) >= 2 && rest[0] == "issue":
-		cmd, code, ok = parseIssue(rest[1], rest[2:], stderr, &sub, dbHelp)
+		cmd, code, ok = parseIssue(rest[1], rest[2:], stdin, stderr, &sub, dbHelp)
 	case len(rest) >= 2 && rest[0] == "project":
 		cmd, code, ok = parseProject(rest[1], rest[2:], stderr, &sub, dbHelp)
 	case len(rest) >= 1 && (rest[0] == "claim" || rest[0] == "renew" || rest[0] == "release" || rest[0] == "log"):
-		cmd, code, ok = parseActorCommand(rest[0], rest[1:], stderr, &sub, dbHelp)
+		cmd, code, ok = parseActorCommand(rest[0], rest[1:], stdin, stderr, &sub, dbHelp)
 	case len(rest) >= 1 && rest[0] == "status":
 		cmd, code, ok = parseStatusCommand(rest[1:], stderr, &sub, dbHelp)
 	default:
@@ -192,18 +192,61 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func parseIssue(name string, args []string, stderr io.Writer, db *dbFlag, dbHelp string) (command, int, bool) {
+func readMarkdown(inlineName, fileName string, inlineSet bool, inline, file string, fileSet bool, stdin io.Reader) (string, bool, error) {
+	if inlineSet && fileSet {
+		return "", false, fmt.Errorf("both %s and %s", inlineName, fileName)
+	}
+	if fileSet {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return "", false, err
+		}
+		return string(b), true, nil
+	}
+	if inlineSet && inline == "-" {
+		if stdin == nil {
+			return "", false, errors.New("nil stdin")
+		}
+		b, err := io.ReadAll(stdin)
+		if err != nil {
+			return "", false, err
+		}
+		return string(b), true, nil
+	}
+	if inlineSet {
+		return inline, true, nil
+	}
+	return "", false, nil
+}
+
+func parseIssue(name string, args []string, stdin io.Reader, stderr io.Writer, db *dbFlag, dbHelp string) (command, int, bool) {
 	fs := newFlagSet("orke issue "+name, stderr, db, dbHelp)
 
 	switch name {
 	case "create":
 		title := fs.String("title", "", "one-line title")
-		description := fs.String("description", "", "Markdown description")
+		description := fs.String("description", "", "Markdown description, or - to read stdin")
+		descriptionFile := fs.String("description-file", "", "read the Markdown description from this file")
 		if code, ok := parseArgs(fs, args, 0); !ok {
 			return nil, code, false
 		}
+		var descriptionSet, descriptionFileSet bool
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "description":
+				descriptionSet = true
+			case "description-file":
+				descriptionFileSet = true
+			}
+		})
+		text, _, err := readMarkdown("-description", "-description-file", descriptionSet, *description, *descriptionFile, descriptionFileSet, stdin)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			fs.Usage()
+			return nil, 2, false
+		}
 		return func(ctx context.Context, db *sql.DB) (string, error) {
-			issue, err := store.CreateIssue(ctx, db, *title, *description)
+			issue, err := store.CreateIssue(ctx, db, *title, text)
 			if err != nil {
 				return "", err
 			}
@@ -246,20 +289,34 @@ func parseIssue(name string, args []string, stderr io.Writer, db *dbFlag, dbHelp
 
 	case "update":
 		title := fs.String("title", "", "one-line title")
-		description := fs.String("description", "", "Markdown description")
+		description := fs.String("description", "", "Markdown description, or - to read stdin")
+		descriptionFile := fs.String("description-file", "", "read the Markdown description from this file")
 		id, code, ok := parseID(fs, args, "issue")
 		if !ok {
 			return nil, code, false
 		}
-		var titleValue, descriptionValue *string
+		var titleValue *string
+		var descriptionSet, descriptionFileSet bool
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
 			case "title":
 				titleValue = title
 			case "description":
-				descriptionValue = description
+				descriptionSet = true
+			case "description-file":
+				descriptionFileSet = true
 			}
 		})
+		text, set, err := readMarkdown("-description", "-description-file", descriptionSet, *description, *descriptionFile, descriptionFileSet, stdin)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			fs.Usage()
+			return nil, 2, false
+		}
+		var descriptionValue *string
+		if set {
+			descriptionValue = &text
+		}
 		if titleValue == nil && descriptionValue == nil {
 			fmt.Fprintln(stderr, "missing title or description")
 			fs.Usage()
@@ -365,13 +422,14 @@ func parseProject(name string, args []string, stderr io.Writer, db *dbFlag, dbHe
 	return nil, 2, false
 }
 
-func parseActorCommand(name string, args []string, stderr io.Writer, db *dbFlag, dbHelp string) (command, int, bool) {
+func parseActorCommand(name string, args []string, stdin io.Reader, stderr io.Writer, db *dbFlag, dbHelp string) (command, int, bool) {
 	fs := newFlagSet("orke "+name, stderr, db, dbHelp)
 	actor := fs.String("actor", "", "display name")
-	var body *string
+	var body, bodyFile *string
 	var lease *time.Duration
 	if name == "log" {
-		body = fs.String("body", "", "Markdown body")
+		body = fs.String("body", "", "Markdown body, or - to read stdin")
+		bodyFile = fs.String("body-file", "", "read the Markdown body from this file")
 	}
 	if name == "claim" || name == "renew" {
 		lease = fs.Duration("lease", store.DefaultLease, "Go duration from 1m to 12h")
@@ -407,7 +465,21 @@ func parseActorCommand(name string, args []string, stderr io.Writer, db *dbFlag,
 			return "", nil
 		}, 0, true
 	case "log":
-		text := *body
+		var bodySet, bodyFileSet bool
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "body":
+				bodySet = true
+			case "body-file":
+				bodyFileSet = true
+			}
+		})
+		text, _, err := readMarkdown("-body", "-body-file", bodySet, *body, *bodyFile, bodyFileSet, stdin)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			fs.Usage()
+			return nil, 2, false
+		}
 		who := strings.TrimSpace(*actor)
 		return func(ctx context.Context, db *sql.DB) (string, error) {
 			warn, err := store.AppendLog(ctx, db, ref, who, text, time.Now())
