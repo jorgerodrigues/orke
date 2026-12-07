@@ -72,7 +72,7 @@ func TestOpenCreatesFile(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 {
+	if version != 4 {
 		t.Fatalf("user_version = %d", version)
 	}
 	if err := db.Close(); err != nil {
@@ -88,7 +88,7 @@ func TestOpenCreatesFile(t *testing.T) {
 	if err := reopened.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 {
+	if version != 4 {
 		t.Fatalf("user_version after reopen = %d", version)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -278,7 +278,7 @@ func TestReadRejectsUnknownStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, status := range []Status{Backlog, Ready, InProgress, Done, Canceled} {
+	for _, status := range []Status{Backlog, Ready, InProgress, Waiting, Done, Canceled} {
 		if _, err := db.Exec("UPDATE issue SET status = ? WHERE id = ?", string(status), created.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -316,7 +316,7 @@ func TestSchemaV1(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 {
+	if version != 4 {
 		t.Fatalf("user_version = %d", version)
 	}
 	var tables []string
@@ -350,7 +350,7 @@ func TestSchemaV1(t *testing.T) {
 	if err := reopened.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 {
+	if version != 4 {
 		t.Fatalf("user_version after reopen = %d", version)
 	}
 }
@@ -868,7 +868,7 @@ func TestUpgradeFromSchemaV1(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 {
+	if version != 4 {
 		t.Fatalf("user_version = %d", version)
 	}
 	stored, err := GetIssue(t.Context(), db, 1)
@@ -1116,6 +1116,192 @@ func TestClaimRace(t *testing.T) {
 	}
 }
 
+func TestWaiting(t *testing.T) {
+	db := openTemp(t)
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	issue, err := CreateIssue(t.Context(), db, "Door", "stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(t.Context(), db, "1", "Ada", now); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("backlog claim error = %v", err)
+	}
+	if _, err := SetStatus(t.Context(), db, "1", "Ada", string(Waiting), "", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(t.Context(), db, "1", "Ada", now); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("waiting claim error = %v", err)
+	}
+
+	if _, err := SetStatus(t.Context(), db, "1", "Ada", string(Ready), "", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(t.Context(), db, "1", "Ada", now); err != nil {
+		t.Fatal(err)
+	}
+	paused, err := SetStatus(t.Context(), db, "1", "Bea", string(Waiting), "    waiting on review\n", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.Status != Waiting || paused.Lease != nil {
+		t.Fatalf("waiting = status %s lease %v", paused.Status, paused.Lease)
+	}
+	if len(paused.Log) != 1 || paused.Log[0].Actor != "Bea" || paused.Log[0].Body != "    waiting on review\n" {
+		t.Fatalf("waiting log = %+v", paused.Log)
+	}
+	again, err := SetStatus(t.Context(), db, "1", "Bea", string(Waiting), "   ", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Status != Waiting || len(again.Log) != 1 {
+		t.Fatalf("blank note = status %s log %+v", again.Status, again.Log)
+	}
+
+	quiet, err := CreateIssue(t.Context(), db, "Window", "draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quietID := strconv.FormatInt(quiet.ID, 10)
+	quiet, err = SetStatus(t.Context(), db, quietID, "Ada", string(Waiting), "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quiet.Status != Waiting || quiet.Lease != nil || len(quiet.Log) != 0 {
+		t.Fatalf("waiting without note = %+v", quiet)
+	}
+	stored, err := GetIssue(t.Context(), db, quiet.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != Waiting || stored.Lease != nil || len(stored.Log) != 0 {
+		t.Fatalf("waiting after read = status %s lease %v log %d", stored.Status, stored.Lease, len(stored.Log))
+	}
+	released, err := Release(t.Context(), db, quietID, "Ada", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released.Status != Waiting || released.Lease != nil {
+		t.Fatalf("release waiting = status %s lease %v", released.Status, released.Lease)
+	}
+
+	for _, status := range []Status{Backlog, Ready, InProgress, Canceled} {
+		got, err := SetStatus(t.Context(), db, "1", "Ada", string(status), "", now)
+		if err != nil {
+			t.Fatalf("Waiting to %s: %v", status, err)
+		}
+		if got.Status != status || got.Lease != nil {
+			t.Fatalf("Waiting to %s = status %s lease %v", status, got.Status, got.Lease)
+		}
+		if _, err := SetStatus(t.Context(), db, "1", "Ada", string(Waiting), "", now); err != nil {
+			t.Fatalf("return to Waiting from %s: %v", status, err)
+		}
+	}
+
+	if _, err := SetStatus(t.Context(), db, "1", "Ada", string(Done), "", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetStatus(t.Context(), db, "1", "Ada", string(Waiting), "nope", now); !errors.Is(err, ErrDone) {
+		t.Fatalf("leave done error = %v", err)
+	}
+	done, err := GetIssue(t.Context(), db, issue.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != Done || len(done.Log) != 1 || done.Log[0].Body != "    waiting on review\n" {
+		t.Fatalf("done after refused waiting = status %s log %+v", done.Status, done.Log)
+	}
+
+	expiring, err := CreateIssue(t.Context(), db, "Gate", "paint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiringID := strconv.FormatInt(expiring.ID, 10)
+	if _, err := SetStatus(t.Context(), db, expiringID, "Ada", string(Ready), "", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(t.Context(), db, expiringID, "Ada", time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	seen, err := GetIssue(t.Context(), db, expiring.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen.Status != Ready || seen.Lease != nil || len(seen.Log) != 0 {
+		t.Fatalf("expired = status %s lease %v log %d", seen.Status, seen.Lease, len(seen.Log))
+	}
+}
+
+func TestUpgradeSchemaV3AllowsWaiting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const oldIssueTableSQL = `CREATE TABLE issue (
+	id INTEGER PRIMARY KEY,
+	title TEXT NOT NULL,
+	description TEXT NOT NULL,
+	status TEXT NOT NULL CHECK (status IN ('Backlog','Ready','In Progress','Done','Canceled'))
+)`
+	for _, statement := range []string{
+		oldIssueTableSQL,
+		createLogEntryTableSQL,
+		createProjectTableSQL,
+		addIssueProjectSQL,
+		addLeaseActorSQL,
+		addLeaseUntilSQL,
+		"PRAGMA user_version = 3",
+	} {
+		if _, err := raw.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	if _, err := raw.Exec(`INSERT INTO issue (title, description, status) VALUES ('Door', 'stuck', 'Backlog')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO log_entry (issue_id, actor, at, body) VALUES (1, 'Ada', ?, 'looked')`, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version, foreignKeys int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 4 {
+		t.Fatalf("user_version = %d", version)
+	}
+	if err := db.QueryRow("pragma foreign_keys").Scan(&foreignKeys); err != nil {
+		t.Fatal(err)
+	}
+	if foreignKeys != 1 {
+		t.Fatalf("foreign_keys = %d", foreignKeys)
+	}
+	stored, err := GetIssue(t.Context(), db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != Backlog || len(stored.Log) != 1 || stored.Log[0].Body != "looked" {
+		t.Fatalf("upgraded = status %s log %+v", stored.Status, stored.Log)
+	}
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	waiting, err := SetStatus(t.Context(), db, "1", "Bea", string(Waiting), "paused", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waiting.Status != Waiting || waiting.Lease != nil || len(waiting.Log) != 2 || waiting.Log[1].Body != "paused" {
+		t.Fatalf("waiting after upgrade = status %s lease %v log %+v", waiting.Status, waiting.Lease, waiting.Log)
+	}
+}
+
 func TestConcurrentFirstOpen(t *testing.T) {
 	for attempt := range 40 {
 		path := filepath.Join(t.TempDir(), "orke.db")
@@ -1139,8 +1325,8 @@ func TestConcurrentFirstOpen(t *testing.T) {
 					errs <- err
 					return
 				}
-				if version != 3 {
-					errs <- errors.New("user_version is not 3")
+				if version != 4 {
+					errs <- errors.New("user_version is not 4")
 				}
 			}()
 		}
