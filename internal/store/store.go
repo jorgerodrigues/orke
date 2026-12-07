@@ -422,7 +422,7 @@ func UpdateProject(ctx context.Context, db *sql.DB, id int64, name, lead, repoUR
 	if _, err := db.ExecContext(ctx, "UPDATE project SET "+strings.Join(sets, ", ")+" WHERE id = ?", append(args, id)...); err != nil {
 		return Project{}, fmt.Errorf("update project: %w", err)
 	}
-	return loadProject(ctx, db, id)
+	return GetProject(ctx, db, id)
 }
 
 func DeleteProject(ctx context.Context, db *sql.DB, id int64) error {
@@ -452,15 +452,43 @@ func DeleteProject(ctx context.Context, db *sql.DB, id int64) error {
 	return nil
 }
 
-func loadProject(ctx context.Context, db *sql.DB, id int64) (Project, error) {
-	project := Project{ID: id}
-	var lead, repoURL sql.NullString
-	err := db.QueryRowContext(ctx, "SELECT name, lead, repo_url FROM project WHERE id = ?", id).Scan(&project.Name, &lead, &repoURL)
+func ListProjects(ctx context.Context, db *sql.DB) ([]Project, error) {
+	rows, err := db.QueryContext(ctx, "SELECT id, name, lead, repo_url FROM project ORDER BY id")
+	if err != nil {
+		return nil, fmt.Errorf("list projects: %w", err)
+	}
+	defer rows.Close()
+
+	var projects []Project
+	for rows.Next() {
+		project, err := scanProject(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list projects: %w", err)
+		}
+		projects = append(projects, project)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list projects: %w", err)
+	}
+	return projects, nil
+}
+
+func GetProject(ctx context.Context, db *sql.DB, id int64) (Project, error) {
+	project, err := scanProject(db.QueryRowContext(ctx, "SELECT id, name, lead, repo_url FROM project WHERE id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Project{}, fmt.Errorf("project %d %w", id, ErrNotFound)
 	}
 	if err != nil {
 		return Project{}, fmt.Errorf("get project %d: %w", id, err)
+	}
+	return project, nil
+}
+
+func scanProject(row interface{ Scan(dest ...any) error }) (Project, error) {
+	var project Project
+	var lead, repoURL sql.NullString
+	if err := row.Scan(&project.ID, &project.Name, &lead, &repoURL); err != nil {
+		return Project{}, err
 	}
 	project.Lead = lead.String
 	project.RepoURL = repoURL.String

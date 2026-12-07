@@ -294,6 +294,10 @@ func TestRunRejectsUsageWithoutCreatingDatabase(t *testing.T) {
 		{"project delete word id", []string{"project", "delete", "one"}, `project id "one" is not an integer`},
 		{"project delete extra argument", []string{"project", "delete", "1", "2"}, `unexpected argument "2"`},
 		{"project delete actor flag", []string{"project", "delete", "-actor", "Ada", "1"}, "-actor"},
+		{"project list extra argument", []string{"project", "list", "extra"}, `unexpected argument "extra"`},
+		{"project show missing id", []string{"project", "show"}, "missing project id"},
+		{"project show word id", []string{"project", "show", "one"}, `project id "one" is not an integer`},
+		{"project show extra argument", []string{"project", "show", "1", "2"}, `unexpected argument "2"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -760,6 +764,46 @@ func TestRunProjectDelete(t *testing.T) {
 	}
 	if code, _, stderr := run("-db", path, "project", "delete", "1"); code != 1 {
 		t.Fatalf("second delete = %d, stderr %s", code, stderr)
+	}
+}
+
+func TestRunProjectListAndShow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+
+	if code, stdout, stderr := run("-db", path, "project", "list"); code != 0 || stdout != "" {
+		t.Fatalf("empty list = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "project", "create", "-name", "Lobby", "-lead", "Ada", "-repo", "https://example.test/orke"); code != 0 || stdout != "1\n" {
+		t.Fatalf("create lobby = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "project", "create", "-name", "Yard"); code != 0 || stdout != "2\n" {
+		t.Fatalf("create yard = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+
+	code, stdout, stderr := run("-db", path, "project", "list")
+	want := "1\tLobby\n2\tYard\n"
+	if code != 0 || stdout != want {
+		t.Fatalf("list = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
+	}
+
+	code, stdout, stderr = run("-db", path, "project", "show", "1")
+	want = "name: Lobby\nlead: Ada\nrepo: https://example.test/orke\n"
+	if code != 0 || stdout != want {
+		t.Fatalf("show lobby = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
+	}
+
+	code, stdout, stderr = run("-db", path, "project", "show", "2")
+	want = "name: Yard\nlead: \nrepo: \n"
+	if code != 0 || stdout != want {
+		t.Fatalf("show yard = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
+	}
+
+	code, stdout, stderr = run("-db", path, "project", "show", "9")
+	if code != 1 || stdout != "" {
+		t.Fatalf("show absent = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "not found") {
+		t.Fatalf("stderr = %q", stderr)
 	}
 }
 

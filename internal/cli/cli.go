@@ -23,6 +23,8 @@ const usage = `usage: orke [-db path] issue create -title T (-description TEXT |
        orke [-db path] issue delete ID
        orke [-db path] issue attach -project PROJECT ID
        orke [-db path] project create -name NAME [-lead LEAD] [-repo URL]
+       orke [-db path] project list
+       orke [-db path] project show ID
        orke [-db path] project update [-name NAME] [-lead LEAD] [-repo URL] ID
        orke [-db path] project delete ID
        orke [-db path] claim -actor NAME [-lease DURATION] ISSUE
@@ -379,6 +381,31 @@ func parseProject(name string, args []string, stderr io.Writer, db *dbFlag, dbHe
 			return fmt.Sprintf("%d\n", project.ID), nil
 		}, 0, true
 
+	case "list":
+		if code, ok := parseArgs(fs, args, 0); !ok {
+			return nil, code, false
+		}
+		return func(ctx context.Context, db *sql.DB) (string, error) {
+			projects, err := store.ListProjects(ctx, db)
+			if err != nil {
+				return "", err
+			}
+			return formatProjectList(projects), nil
+		}, 0, true
+
+	case "show":
+		id, code, ok := parseID(fs, args, "project")
+		if !ok {
+			return nil, code, false
+		}
+		return func(ctx context.Context, db *sql.DB) (string, error) {
+			project, err := store.GetProject(ctx, db, id)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("name: %s\nlead: %s\nrepo: %s\n", project.Name, project.Lead, project.RepoURL), nil
+		}, 0, true
+
 	case "update":
 		nameFlag := fs.String("name", "", "project name")
 		lead := fs.String("lead", "", "lead, blank to clear")
@@ -527,6 +554,14 @@ func formatIssueList(issues []store.Issue, counts map[int64]int, long bool) stri
 			fmt.Fprintf(&b, "\t%s\t%s\t%d", actor, until, counts[issue.ID])
 		}
 		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func formatProjectList(projects []store.Project) string {
+	var b strings.Builder
+	for _, project := range projects {
+		fmt.Fprintf(&b, "%d\t%s\n", project.ID, project.Name)
 	}
 	return b.String()
 }
