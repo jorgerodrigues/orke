@@ -201,6 +201,51 @@ func TestRunIssueCreateListShow(t *testing.T) {
 	}
 }
 
+func TestRunIssueListLong(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+
+	if code, stdout, stderr := run("-db", path, "issue", "list", "-long"); code != 0 || stdout != "" {
+		t.Fatalf("empty -long = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+
+	for _, title := range []string{"Bare", "Held", "Noted"} {
+		if code, _, stderr := run("-db", path, "issue", "create", "-title", title, "-description", "body"); code != 0 {
+			t.Fatalf("create %s = %d, stderr %s", title, code, stderr)
+		}
+	}
+	if code, _, stderr := run("-db", path, "status", "-actor", "Ada", "-status", "Ready", "2"); code != 0 {
+		t.Fatalf("ready = %d, stderr %s", code, stderr)
+	}
+	code, until, stderr := run("-db", path, "claim", "-actor", "Ada", "2")
+	if code != 0 {
+		t.Fatalf("claim = %d, stderr %s", code, stderr)
+	}
+	until = strings.TrimSuffix(until, "\n")
+	if code, _, stderr := run("-db", path, "log", "-actor", "Ada", "-body", "holding", "2"); code != 0 {
+		t.Fatalf("log held = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "log", "-actor", "Bea", "-body", "first", "3"); code != 0 {
+		t.Fatalf("log noted = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "log", "-actor", "Bea", "-body", "second", "3"); code != 0 {
+		t.Fatalf("log noted again = %d, stderr %s", code, stderr)
+	}
+
+	code, stdout, stderr := run("-db", path, "issue", "list")
+	want := "1\tBacklog\tBare\n2\tIn Progress\tHeld\n3\tBacklog\tNoted\n"
+	if code != 0 || stdout != want {
+		t.Fatalf("list = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
+	}
+
+	code, stdout, stderr = run("-db", path, "issue", "list", "-long")
+	want = "1\tBacklog\tBare\t\t\t0\n" +
+		"2\tIn Progress\tHeld\tAda\t" + until + "\t1\n" +
+		"3\tBacklog\tNoted\t\t\t2\n"
+	if code != 0 || stdout != want {
+		t.Fatalf("list -long = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
+	}
+}
+
 func TestRunIssueCreateRejectsBlankFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orke.db")
 	cases := []struct {
@@ -691,7 +736,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"## How to choose and claim\n" +
 	"\n" +
-	"Run `orke issue list`. Then run `orke issue show ID` for every issue that is not Done or Canceled. Read the title, the description, and the log. Pick the issue that most advances the work. There is no queue. There is no block.\n" +
+	"Run `orke issue list -long` to tell an untouched issue from one with a lease or a log. Then run `orke issue show ID` for every issue that is not Done or Canceled. Read the title, the description, and the log. Pick the issue that most advances the work. There is no queue. There is no block.\n" +
 	"\n" +
 	"The issue must be Ready. Claim it by name. Claiming sets In Progress and holds the lease for 15 minutes. Leave Waiting alone. Waiting is paused on a person, a review, or an external step, and another agent must not pick it up.\n" +
 	"\n" +
