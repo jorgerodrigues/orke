@@ -1035,6 +1035,10 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"`orke project create -name NAME [-lead LEAD] [-repo URL]` stores a project and prints its id. The name is required. The lead and the repository URL are optional. The URL is stored and nothing is read from it.\n" +
 	"\n" +
+	"`orke project list` prints one line per project, ordered by id, with no header. Each line holds the id and the name, separated by a tab. The lead and the repository URL are not on this list.\n" +
+	"\n" +
+	"`orke project show ID` prints the name, the lead, and the repository URL. A missing lead or repository URL still prints its line.\n" +
+	"\n" +
 	"`orke project update [-name NAME] [-lead LEAD] [-repo URL] ID` changes the name, the lead, the repository URL, or any of them. The name is one line and is trimmed. An omitted flag leaves that field unchanged. A blank lead or a blank repository URL clears that field. The URL is stored and nothing is read from it.\n" +
 	"\n" +
 	"`orke project delete ID` removes the project. Issues that were in it stay, with no project. Any actor can update or delete a project. The reference is the id.\n" +
