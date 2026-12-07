@@ -64,11 +64,16 @@ var (
 	ErrAmbiguous = errors.New("ambiguous")
 	ErrDone      = errors.New("done stays done")
 	ErrStatus    = errors.New("unknown status")
+	ErrLease     = errors.New("lease must be from 1m to 12h")
 )
 
 const schemaVersion = 4
 
-const leaseDuration = 15 * time.Minute
+const (
+	DefaultLease = 15 * time.Minute
+	minLease     = time.Minute
+	maxLease     = 12 * time.Hour
+)
 
 const statusValuesSQL = `'Backlog','Ready','In Progress','Waiting','Done','Canceled'`
 
@@ -555,7 +560,15 @@ func AddLogEntry(ctx context.Context, db *sql.DB, issueID int64, actor string, a
 	if err != nil {
 		return fmt.Errorf("add log entry: %w", err)
 	}
-	_, err = db.ExecContext(ctx,
+	return insertLog(ctx, db, issueID, actor, at, body)
+}
+
+type sqlExec interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func insertLog(ctx context.Context, ex sqlExec, issueID int64, actor string, at time.Time, body string) error {
+	_, err := ex.ExecContext(ctx,
 		"INSERT INTO log_entry (issue_id, actor, at, body) VALUES (?, ?, ?, ?)",
 		issueID, actor, at.UTC().Format(time.RFC3339Nano), body)
 	if err != nil {
@@ -627,12 +640,61 @@ func parseStatus(s string) (Status, error) {
 }
 
 func expireLeases(ctx context.Context, db *sql.DB, now time.Time) error {
-	_, err := db.ExecContext(ctx, `
-		UPDATE issue
-		SET status = ?, lease_actor = NULL, lease_until = NULL
-		WHERE status = ? AND lease_until IS NOT NULL AND lease_until <= ?`,
-		string(Ready), string(InProgress), now.UTC().UnixNano())
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("expire leases: %w", err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, lease_actor FROM issue
+		WHERE status = ? AND lease_until IS NOT NULL AND lease_until <= ?`,
+		string(InProgress), now.UTC().UnixNano())
+	if err != nil {
+		return fmt.Errorf("expire leases: %w", err)
+	}
+	defer rows.Close()
+	type expiredLease struct {
+		id    int64
+		actor sql.NullString
+	}
+	var expired []expiredLease
+	for rows.Next() {
+		var item expiredLease
+		if err := rows.Scan(&item.id, &item.actor); err != nil {
+			return fmt.Errorf("expire leases: %w", err)
+		}
+		expired = append(expired, item)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("expire leases: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("expire leases: %w", err)
+	}
+
+	for _, item := range expired {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE issue
+			SET status = ?, lease_actor = NULL, lease_until = NULL
+			WHERE id = ? AND status = ? AND lease_until IS NOT NULL AND lease_until <= ?`,
+			string(Ready), item.id, string(InProgress), now.UTC().UnixNano())
+		if err != nil {
+			return fmt.Errorf("expire leases: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("expire leases: %w", err)
+		}
+		if n == 0 || !item.actor.Valid || item.actor.String == "" {
+			continue
+		}
+		body := fmt.Sprintf("lease for %s expired; returned to Ready", item.actor.String)
+		if err := insertLog(ctx, tx, item.id, "orke", now, body); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("expire leases: %w", err)
 	}
 	return nil
@@ -671,9 +733,12 @@ func resolveIssue(ctx context.Context, db *sql.DB, ref string) (int64, error) {
 	}
 }
 
-func Claim(ctx context.Context, db *sql.DB, ref, actor string, now time.Time) (Issue, error) {
+func Claim(ctx context.Context, db *sql.DB, ref, actor string, now time.Time, lease time.Duration) (Issue, error) {
 	actor, err := displayName(actor)
 	if err != nil {
+		return Issue{}, err
+	}
+	if err := checkLease(lease); err != nil {
 		return Issue{}, err
 	}
 	if err := expireLeases(ctx, db, now); err != nil {
@@ -683,7 +748,7 @@ func Claim(ctx context.Context, db *sql.DB, ref, actor string, now time.Time) (I
 	if err != nil {
 		return Issue{}, err
 	}
-	until := now.UTC().Add(leaseDuration)
+	until := now.UTC().Add(lease)
 	res, err := db.ExecContext(ctx, `
 		UPDATE issue
 		SET status = ?, lease_actor = ?, lease_until = ?
@@ -702,9 +767,12 @@ func Claim(ctx context.Context, db *sql.DB, ref, actor string, now time.Time) (I
 	return loadIssue(ctx, db, id)
 }
 
-func Renew(ctx context.Context, db *sql.DB, ref, actor string, now time.Time) (Issue, error) {
+func Renew(ctx context.Context, db *sql.DB, ref, actor string, now time.Time, lease time.Duration) (Issue, error) {
 	actor, err := displayName(actor)
 	if err != nil {
+		return Issue{}, err
+	}
+	if err := checkLease(lease); err != nil {
 		return Issue{}, err
 	}
 	if err := expireLeases(ctx, db, now); err != nil {
@@ -714,7 +782,7 @@ func Renew(ctx context.Context, db *sql.DB, ref, actor string, now time.Time) (I
 	if err != nil {
 		return Issue{}, err
 	}
-	until := now.UTC().Add(leaseDuration)
+	until := now.UTC().Add(lease)
 	res, err := db.ExecContext(ctx, `
 		UPDATE issue
 		SET lease_until = ?
@@ -812,16 +880,66 @@ func SetStatus(ctx context.Context, db *sql.DB, ref, actor, next, note string, a
 	return loadIssue(ctx, db, id)
 }
 
-func AppendLog(ctx context.Context, db *sql.DB, ref, actor, body string, at time.Time) error {
+func AppendLog(ctx context.Context, db *sql.DB, ref, actor, body string, at time.Time) (bool, error) {
 	actor, err := displayName(actor)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if strings.TrimSpace(body) == "" {
+		return false, fmt.Errorf("body is %w", ErrRequired)
 	}
 	id, err := resolveIssue(ctx, db, ref)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return AddLogEntry(ctx, db, id, actor, at, body)
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("add log entry: %w", err)
+	}
+	defer tx.Rollback()
+
+	var status string
+	var leaseActor sql.NullString
+	var leaseUntil sql.NullInt64
+	err = tx.QueryRowContext(ctx,
+		"SELECT status, lease_actor, lease_until FROM issue WHERE id = ?", id).
+		Scan(&status, &leaseActor, &leaseUntil)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("issue %d %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return false, fmt.Errorf("add log entry: %w", err)
+	}
+	if err := insertLog(ctx, tx, id, actor, at, body); err != nil {
+		return false, err
+	}
+
+	nowNano := at.UTC().UnixNano()
+	next := at.UTC().Add(DefaultLease).UnixNano()
+	held := status == string(InProgress) &&
+		leaseActor.Valid && leaseActor.String == actor &&
+		leaseUntil.Valid && leaseUntil.Int64 > nowNano
+	if held && leaseUntil.Int64 < next {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE issue
+			SET lease_until = ?
+			WHERE id = ? AND status = ? AND lease_actor = ? AND lease_until IS NOT NULL AND lease_until > ? AND lease_until < ?`,
+			next, id, string(InProgress), actor, nowNano, next); err != nil {
+			return false, fmt.Errorf("add log entry: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("add log entry: %w", err)
+	}
+	return (status == string(Ready) || status == string(InProgress)) && !held, nil
+}
+
+func checkLease(lease time.Duration) error {
+	if lease < minLease || lease > maxLease {
+		return ErrLease
+	}
+	return nil
 }
 
 func displayName(actor string) (string, error) {

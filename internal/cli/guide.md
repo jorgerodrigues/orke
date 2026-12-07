@@ -10,21 +10,21 @@ Use orke for a piece of work that needs a title, a description, a status, and a 
 
 Run `orke issue list -long` to tell an untouched issue from one with a lease or a log. Then run `orke issue show ID` for every issue that is not Done or Canceled. Read the title, the description, and the log. Pick the issue that most advances the work. There is no queue. There is no block.
 
-The issue must be Ready. Claim it by name. Claiming sets In Progress and holds the lease for 15 minutes. Leave Waiting alone. Waiting is paused on a person, a review, or an external step, and another agent must not pick it up.
+The issue must be Ready. Claim it by name. Claiming sets In Progress and holds a lease. The default lease is 15 minutes. `-lease` sets a Go duration from 1 minute to 12 hours. A pause longer than a working session is Waiting, not a lease. Leave Waiting alone. Waiting is paused on a person, a review, or an external step, and another agent must not pick it up.
 
 Write the log as the work goes.
 
-`orke claim -actor NAME ISSUE` takes the lease. ISSUE is an id, or a title when that title matches one issue. One actor can hold any number of leases.
+`orke claim -actor NAME [-lease DURATION] ISSUE` takes the lease. ISSUE is an id, or a title when that title matches one issue. One actor can hold any number of leases.
 
-`orke renew -actor NAME ISSUE` starts a fresh 15 minutes from now. The actor must hold the lease.
+`orke renew -actor NAME [-lease DURATION] ISSUE` starts the lease from now. The actor must hold the lease. Renew without `-lease` is 15 minutes from now, and that can shorten a longer lease.
 
-`orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it. When a lease runs out, the issue returns to Ready and the log stays. Expiry does not set Waiting.
+`orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it. When a lease runs out, the issue returns to Ready and the log stays. Expiry appends one line from the actor orke. Expiry does not set Waiting.
 
 ## The log
 
 Every issue has a log from the moment it is created. Each entry is an actor name, a time, and a Markdown body. The log is the conversation about that work. Any actor can write an entry.
 
-`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry. The body is stored as given.
+`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry. The body is stored as given. A log by the actor who holds the lease moves the expiry to 15 minutes from now when that is later. A longer lease is left as it is. A log on Ready or In Progress by an actor who does not hold the lease still writes the entry and prints one warning. A log on Waiting, Backlog, or Done writes the entry and prints no warning.
 
 ## Done stays Done
 

@@ -909,27 +909,27 @@ func TestLeaseAndLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Claim(t.Context(), db, "Door", "Ada", now); !errors.Is(err, ErrAmbiguous) {
+	if _, err := Claim(t.Context(), db, "Door", "Ada", now, DefaultLease); !errors.Is(err, ErrAmbiguous) {
 		t.Fatalf("ambiguous claim error = %v", err)
 	}
 	if second.Title != "Door" {
 		t.Fatalf("second title = %q", second.Title)
 	}
-	if _, err := Claim(t.Context(), db, strconv.FormatInt(first.ID, 10), "Ada", now); !errors.Is(err, ErrNotReady) {
+	if _, err := Claim(t.Context(), db, strconv.FormatInt(first.ID, 10), "Ada", now, DefaultLease); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("backlog claim error = %v", err)
 	}
 	if _, err := db.Exec(`UPDATE issue SET status = ? WHERE id IN (?, ?)`, string(Ready), first.ID, other.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	claimed, err := Claim(t.Context(), db, "Window", " Ada ", now)
+	claimed, err := Claim(t.Context(), db, "Window", " Ada ", now, DefaultLease)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed.Status != InProgress || claimed.Lease == nil || claimed.Lease.Actor != "Ada" || !claimed.Lease.Until.Equal(now.Add(leaseDuration)) {
+	if claimed.Status != InProgress || claimed.Lease == nil || claimed.Lease.Actor != "Ada" || !claimed.Lease.Until.Equal(now.Add(DefaultLease)) {
 		t.Fatalf("claim = %+v", claimed)
 	}
-	also, err := Claim(t.Context(), db, strconv.FormatInt(first.ID, 10), "Ada", now)
+	also, err := Claim(t.Context(), db, strconv.FormatInt(first.ID, 10), "Ada", now, DefaultLease)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -937,21 +937,21 @@ func TestLeaseAndLog(t *testing.T) {
 		t.Fatalf("second claim = %+v", also)
 	}
 
-	renewed, err := Renew(t.Context(), db, "Window", "Ada", now.Add(time.Minute))
+	renewed, err := Renew(t.Context(), db, "Window", "Ada", now.Add(time.Minute), DefaultLease)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !renewed.Lease.Until.Equal(now.Add(time.Minute).Add(leaseDuration)) || renewed.Lease.Actor != "Ada" {
+	if !renewed.Lease.Until.Equal(now.Add(time.Minute).Add(DefaultLease)) || renewed.Lease.Actor != "Ada" {
 		t.Fatalf("renew = %+v", renewed.Lease)
 	}
-	if _, err := Renew(t.Context(), db, "Window", "Bea", now.Add(time.Minute)); !errors.Is(err, ErrNotHolder) {
+	if _, err := Renew(t.Context(), db, "Window", "Bea", now.Add(time.Minute), DefaultLease); !errors.Is(err, ErrNotHolder) {
 		t.Fatalf("other renew error = %v", err)
 	}
 
-	if err := AppendLog(t.Context(), db, "Window", "Bea", "    go test ./...\n", now); err != nil {
+	if _, err := AppendLog(t.Context(), db, "Window", "Bea", "    go test ./...\n", now); err != nil {
 		t.Fatal(err)
 	}
-	if err := AppendLog(t.Context(), db, "Window", "Bea", "   ", now); !errors.Is(err, ErrRequired) {
+	if _, err := AppendLog(t.Context(), db, "Window", "Bea", "   ", now); !errors.Is(err, ErrRequired) {
 		t.Fatalf("blank log error = %v", err)
 	}
 
@@ -970,15 +970,18 @@ func TestLeaseAndLog(t *testing.T) {
 	if _, err := db.Exec(`UPDATE issue SET status = ? WHERE id = ?`, string(Ready), other.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Claim(t.Context(), db, "Window", "Ada", expiredAt); err != nil {
+	if _, err := Claim(t.Context(), db, "Window", "Ada", expiredAt, DefaultLease); err != nil {
 		t.Fatal(err)
 	}
 	seen, err := GetIssue(t.Context(), db, other.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seen.Status != Ready || seen.Lease != nil || len(seen.Log) != 1 {
-		t.Fatalf("expired = status %s lease %v log %d", seen.Status, seen.Lease, len(seen.Log))
+	if seen.Status != Ready || seen.Lease != nil || len(seen.Log) != 2 {
+		t.Fatalf("expired = status %s lease %v log %+v", seen.Status, seen.Lease, seen.Log)
+	}
+	if seen.Log[1].Actor != "orke" || seen.Log[1].Body != "lease for Ada expired; returned to Ready" {
+		t.Fatalf("expiry log = %+v", seen.Log[1])
 	}
 }
 
@@ -992,7 +995,7 @@ func TestDoneReleaseKeepsDone(t *testing.T) {
 	if _, err := db.Exec(`UPDATE issue SET status = ? WHERE id = ?`, string(Ready), issue.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Claim(t.Context(), db, "1", "Ada", now); err != nil {
+	if _, err := Claim(t.Context(), db, "1", "Ada", now, DefaultLease); err != nil {
 		t.Fatal(err)
 	}
 	done, err := SetStatus(t.Context(), db, "1", "Ada", string(Done), "", now)
@@ -1094,7 +1097,7 @@ func TestClaimRace(t *testing.T) {
 				return
 			}
 			defer conn.Close()
-			_, err = Claim(t.Context(), conn, "1", "Ada", now)
+			_, err = Claim(t.Context(), conn, "1", "Ada", now, DefaultLease)
 			if err == nil {
 				wins <- struct{}{}
 				return
@@ -1123,20 +1126,20 @@ func TestWaiting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Claim(t.Context(), db, "1", "Ada", now); !errors.Is(err, ErrNotReady) {
+	if _, err := Claim(t.Context(), db, "1", "Ada", now, DefaultLease); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("backlog claim error = %v", err)
 	}
 	if _, err := SetStatus(t.Context(), db, "1", "Ada", string(Waiting), "", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Claim(t.Context(), db, "1", "Ada", now); !errors.Is(err, ErrNotReady) {
+	if _, err := Claim(t.Context(), db, "1", "Ada", now, DefaultLease); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("waiting claim error = %v", err)
 	}
 
 	if _, err := SetStatus(t.Context(), db, "1", "Ada", string(Ready), "", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Claim(t.Context(), db, "1", "Ada", now); err != nil {
+	if _, err := Claim(t.Context(), db, "1", "Ada", now, DefaultLease); err != nil {
 		t.Fatal(err)
 	}
 	paused, err := SetStatus(t.Context(), db, "1", "Bea", string(Waiting), "    waiting on review\n", now)
@@ -1219,15 +1222,15 @@ func TestWaiting(t *testing.T) {
 	if _, err := SetStatus(t.Context(), db, expiringID, "Ada", string(Ready), "", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Claim(t.Context(), db, expiringID, "Ada", time.Now().Add(-time.Hour)); err != nil {
+	if _, err := Claim(t.Context(), db, expiringID, "Ada", time.Now().Add(-time.Hour), DefaultLease); err != nil {
 		t.Fatal(err)
 	}
 	seen, err := GetIssue(t.Context(), db, expiring.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seen.Status != Ready || seen.Lease != nil || len(seen.Log) != 0 {
-		t.Fatalf("expired = status %s lease %v log %d", seen.Status, seen.Lease, len(seen.Log))
+	if seen.Status != Ready || seen.Lease != nil || len(seen.Log) != 1 || seen.Log[0].Actor != "orke" || seen.Log[0].Body != "lease for Ada expired; returned to Ready" {
+		t.Fatalf("expired = status %s lease %v log %+v", seen.Status, seen.Lease, seen.Log)
 	}
 }
 
@@ -1342,4 +1345,152 @@ func TestConcurrentFirstOpen(t *testing.T) {
 			t.Fatalf("attempt %d", attempt)
 		}
 	}
+}
+
+func TestLeaseLengthLogAndExpiry(t *testing.T) {
+	db := openTemp(t)
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	ready := func() string {
+		t.Helper()
+		issue, err := CreateIssue(t.Context(), db, "Work", "body")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := strconv.FormatInt(issue.ID, 10)
+		if _, err := SetStatus(t.Context(), db, id, "Ada", string(Ready), "", now); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	bounded := ready()
+	for _, lease := range []time.Duration{0, -time.Minute, 30 * time.Second, 13 * time.Hour} {
+		if _, err := Claim(t.Context(), db, bounded, "Ada", now, lease); !errors.Is(err, ErrLease) {
+			t.Fatalf("claim %s error = %v", lease, err)
+		}
+	}
+	rejected, err := GetIssue(t.Context(), db, mustID(t, bounded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rejected.Status != Ready || rejected.Lease != nil || len(rejected.Log) != 0 {
+		t.Fatalf("rejected claim left %+v", rejected)
+	}
+
+	minute, err := Claim(t.Context(), db, ready(), "Ada", now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if minute.Lease == nil || !minute.Lease.Until.Equal(now.Add(time.Minute)) {
+		t.Fatalf("1m claim = %+v", minute.Lease)
+	}
+	twelve, err := Claim(t.Context(), db, ready(), "Ada", now, 12*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if twelve.Lease == nil || !twelve.Lease.Until.Equal(now.Add(12*time.Hour)) {
+		t.Fatalf("12h claim = %+v", twelve.Lease)
+	}
+
+	heldID := ready()
+	heldIssue, err := Claim(t.Context(), db, heldID, "Ada", now, 2*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := AppendLog(t.Context(), db, heldID, "Ada", "inside", now.Add(time.Minute))
+	if err != nil || kept {
+		t.Fatalf("holder log warn = %v, err %v", kept, err)
+	}
+	got, err := GetIssue(t.Context(), db, heldIssue.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Lease == nil || !got.Lease.Until.Equal(heldIssue.Lease.Until) {
+		t.Fatalf("log shortened lease to %v, want %v", got.Lease, heldIssue.Lease.Until)
+	}
+
+	nearID := ready()
+	if _, err := Claim(t.Context(), db, nearID, "Ada", now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	at := now.Add(30 * time.Second)
+	extended, err := AppendLog(t.Context(), db, nearID, "Ada", "still", at)
+	if err != nil || extended {
+		t.Fatalf("near log warn = %v, err %v", extended, err)
+	}
+	got, err = GetIssue(t.Context(), db, mustID(t, nearID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Lease == nil || !got.Lease.Until.Equal(at.Add(DefaultLease)) {
+		t.Fatalf("extended = %v, want %v", got.Lease, at.Add(DefaultLease))
+	}
+
+	other, err := AppendLog(t.Context(), db, heldID, "Bea", "    go test ./...\n", now.Add(time.Minute))
+	if err != nil || !other {
+		t.Fatalf("non-holder warn = %v, err %v", other, err)
+	}
+	got, err = GetIssue(t.Context(), db, heldIssue.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Lease == nil || !got.Lease.Until.Equal(heldIssue.Lease.Until) || len(got.Log) != 2 || got.Log[1].Actor != "Bea" {
+		t.Fatalf("non-holder log = lease %v log %+v", got.Lease, got.Log)
+	}
+
+	renewed, err := Renew(t.Context(), db, heldID, "Ada", now.Add(2*time.Minute), DefaultLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRenew := now.Add(2 * time.Minute).Add(DefaultLease)
+	if renewed.Lease == nil || !renewed.Lease.Until.Equal(wantRenew) || !wantRenew.Before(heldIssue.Lease.Until) {
+		t.Fatalf("renew = %v, want %v before %v", renewed.Lease, wantRenew, heldIssue.Lease.Until)
+	}
+
+	releaseID := ready()
+	if _, err := Claim(t.Context(), db, releaseID, "Ada", now, 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	released, err := Release(t.Context(), db, releaseID, "Bea", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released.Status != Ready || released.Lease != nil || len(released.Log) != 0 {
+		t.Fatalf("release = status %s lease %v log %+v", released.Status, released.Lease, released.Log)
+	}
+
+	past := time.Now().Add(-2 * time.Hour)
+	var expiredIDs []string
+	for range 2 {
+		id := ready()
+		if _, err := Claim(t.Context(), db, id, "Ada", past, DefaultLease); err != nil {
+			t.Fatal(err)
+		}
+		expiredIDs = append(expiredIDs, id)
+	}
+	for _, id := range expiredIDs {
+		seen, err := GetIssue(t.Context(), db, mustID(t, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen.Status != Ready || seen.Lease != nil || len(seen.Log) != 1 || seen.Log[0].Actor != "orke" || seen.Log[0].Body != "lease for Ada expired; returned to Ready" {
+			t.Fatalf("expired %s = status %s lease %v log %+v", id, seen.Status, seen.Lease, seen.Log)
+		}
+	}
+	again, err := GetIssue(t.Context(), db, mustID(t, expiredIDs[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again.Log) != 1 {
+		t.Fatalf("second read log = %+v", again.Log)
+	}
+}
+
+func mustID(t *testing.T, id string) int64 {
+	t.Helper()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

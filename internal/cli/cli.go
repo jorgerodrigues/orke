@@ -24,8 +24,8 @@ const usage = `usage: orke [-db path] issue create -title T -description D
        orke [-db path] project create -name NAME [-lead LEAD] [-repo URL]
        orke [-db path] project update [-name NAME] [-lead LEAD] [-repo URL] ID
        orke [-db path] project delete ID
-       orke [-db path] claim -actor NAME ISSUE
-       orke [-db path] renew -actor NAME ISSUE
+       orke [-db path] claim -actor NAME [-lease DURATION] ISSUE
+       orke [-db path] renew -actor NAME [-lease DURATION] ISSUE
        orke [-db path] release -actor NAME ISSUE
        orke [-db path] log -actor NAME -body MARKDOWN ISSUE
        orke [-db path] status -actor NAME -status STATUS [-note TEXT] ISSUE
@@ -127,7 +127,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		if errors.Is(err, store.ErrRequired) || errors.Is(err, store.ErrTitle) || errors.Is(err, store.ErrName) || errors.Is(err, store.ErrStatus) {
+		if errors.Is(err, store.ErrRequired) || errors.Is(err, store.ErrTitle) || errors.Is(err, store.ErrName) || errors.Is(err, store.ErrStatus) || errors.Is(err, store.ErrLease) {
 			return 2
 		}
 		return 1
@@ -328,8 +328,12 @@ func parseActorCommand(name string, args []string, stderr io.Writer) (command, i
 	}
 	actor := fs.String("actor", "", "display name")
 	var body *string
+	var lease *time.Duration
 	if name == "log" {
 		body = fs.String("body", "", "Markdown body")
+	}
+	if name == "claim" || name == "renew" {
+		lease = fs.Duration("lease", store.DefaultLease, "Go duration from 1m to 12h")
 	}
 	if code, ok := parseArgs(fs, args, 1); !ok {
 		return nil, code, false
@@ -337,16 +341,18 @@ func parseActorCommand(name string, args []string, stderr io.Writer) (command, i
 	ref := fs.Arg(0)
 	switch name {
 	case "claim":
+		length := *lease
 		return func(ctx context.Context, db *sql.DB) (string, error) {
-			issue, err := store.Claim(ctx, db, ref, *actor, time.Now())
+			issue, err := store.Claim(ctx, db, ref, *actor, time.Now(), length)
 			if err != nil {
 				return "", err
 			}
 			return issue.Lease.Until.UTC().Format(time.RFC3339Nano) + "\n", nil
 		}, 0, true
 	case "renew":
+		length := *lease
 		return func(ctx context.Context, db *sql.DB) (string, error) {
-			issue, err := store.Renew(ctx, db, ref, *actor, time.Now())
+			issue, err := store.Renew(ctx, db, ref, *actor, time.Now(), length)
 			if err != nil {
 				return "", err
 			}
@@ -361,9 +367,14 @@ func parseActorCommand(name string, args []string, stderr io.Writer) (command, i
 		}, 0, true
 	case "log":
 		text := *body
+		who := strings.TrimSpace(*actor)
 		return func(ctx context.Context, db *sql.DB) (string, error) {
-			if err := store.AppendLog(ctx, db, ref, *actor, text, time.Now()); err != nil {
+			warn, err := store.AppendLog(ctx, db, ref, who, text, time.Now())
+			if err != nil {
 				return "", err
+			}
+			if warn {
+				fmt.Fprintf(stderr, "warning: %s does not hold the lease\n", who)
 			}
 			return "", nil
 		}, 0, true
