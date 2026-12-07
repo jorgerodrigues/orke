@@ -388,7 +388,7 @@ func parseActorCommand(name string, args []string, stderr io.Writer, db *dbFlag,
 			if err != nil {
 				return "", err
 			}
-			return issue.Lease.Until.UTC().Format(time.RFC3339Nano) + "\n", nil
+			return leaseLine("claimed", issue, length), nil
 		}, 0, true
 	case "renew":
 		length := *lease
@@ -397,7 +397,7 @@ func parseActorCommand(name string, args []string, stderr io.Writer, db *dbFlag,
 			if err != nil {
 				return "", err
 			}
-			return issue.Lease.Until.UTC().Format(time.RFC3339Nano) + "\n", nil
+			return leaseLine("renewed", issue, length), nil
 		}, 0, true
 	case "release":
 		return func(ctx context.Context, db *sql.DB) (string, error) {
@@ -457,6 +457,24 @@ func formatIssueList(issues []store.Issue, counts map[int64]int, long bool) stri
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+func leaseLine(verb string, issue store.Issue, lease time.Duration) string {
+	return fmt.Sprintf("%s issue %d as %s until %s (%s)\n",
+		verb, issue.ID, issue.Lease.Actor,
+		issue.Lease.Until.UTC().Format(time.RFC3339Nano),
+		leaseLength(lease))
+}
+
+func leaseLength(d time.Duration) string {
+	switch {
+	case d%time.Hour == 0:
+		return strconv.FormatInt(int64(d/time.Hour), 10) + "h"
+	case d%time.Minute == 0:
+		return strconv.FormatInt(int64(d/time.Minute), 10) + "m"
+	default:
+		return d.String()
+	}
 }
 
 func formatLease(lease *store.Lease) string {

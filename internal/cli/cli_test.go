@@ -1425,7 +1425,7 @@ func TestRunLease(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("default claim = %d, stderr %s", code, stderr)
 	}
-	stamp := leaseLine(t, stdout, "claimed", id, "Ada", "15m")
+	stamp := parseLeaseLine(t, stdout, "claimed", id, "Ada", "15m")
 	if !leaseNear(start, stamp, 15*time.Minute) {
 		t.Fatalf("default until %q", stdout)
 	}
@@ -1436,7 +1436,7 @@ func TestRunLease(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("2h claim = %d, stderr %s", code, stderr)
 	}
-	claimed := leaseLine(t, stdout, "claimed", id, "Ada", "2h")
+	claimed := parseLeaseLine(t, stdout, "claimed", id, "Ada", "2h")
 	if !leaseNear(start, claimed, 2*time.Hour) {
 		t.Fatalf("2h until %q", stdout)
 	}
@@ -1464,7 +1464,7 @@ func TestRunLease(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("renew without -lease = %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
-	stamp = leaseLine(t, stdout, "renewed", id, "Ada", "15m")
+	stamp = parseLeaseLine(t, stdout, "renewed", id, "Ada", "15m")
 	if !leaseNear(start, stamp, 15*time.Minute) {
 		t.Fatalf("renew until %q", stdout)
 	}
@@ -1475,7 +1475,7 @@ func TestRunLease(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("90m claim = %d, stderr %s", code, stderr)
 	}
-	stamp = leaseLine(t, stdout, "claimed", id, "Ada", "90m")
+	stamp = parseLeaseLine(t, stdout, "claimed", id, "Ada", "90m")
 	if !leaseNear(start, stamp, 90*time.Minute) {
 		t.Fatalf("90m until %q", stdout)
 	}
@@ -1563,7 +1563,7 @@ func TestRunLease(t *testing.T) {
 	}
 }
 
-func leaseLine(t *testing.T, stdout, verb, id, actor, length string) string {
+func parseLeaseLine(t *testing.T, stdout, verb, id, actor, length string) string {
 	t.Helper()
 	prefix := verb + " issue " + id + " as " + actor + " until "
 	suffix := " (" + length + ")\n"
