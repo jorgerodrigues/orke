@@ -16,7 +16,7 @@ import (
 )
 
 const usage = `usage: orke [-db path] issue create -title T -description D
-       orke [-db path] issue list
+       orke [-db path] issue list [-long]
        orke [-db path] issue show ID
        orke [-db path] issue update [-title T] [-description D] ID
        orke [-db path] issue delete ID
@@ -160,6 +160,7 @@ func parseIssue(name string, args []string, stderr io.Writer) (command, int, boo
 		}, 0, true
 
 	case "list":
+		long := fs.Bool("long", false, "add lease actor, lease expiry, and log count")
 		if code, ok := parseArgs(fs, args, 0); !ok {
 			return nil, code, false
 		}
@@ -168,11 +169,14 @@ func parseIssue(name string, args []string, stderr io.Writer) (command, int, boo
 			if err != nil {
 				return "", err
 			}
-			var b strings.Builder
-			for _, issue := range issues {
-				fmt.Fprintf(&b, "%d\t%s\t%s\n", issue.ID, issue.Status, issue.Title)
+			var counts map[int64]int
+			if *long {
+				counts, err = store.CountLogs(ctx, db)
+				if err != nil {
+					return "", err
+				}
 			}
-			return b.String(), nil
+			return formatIssueList(issues, counts, *long), nil
 		}, 0, true
 
 	case "show":
@@ -389,6 +393,23 @@ func parseStatusCommand(args []string, stderr io.Writer) (command, int, bool) {
 		}
 		return "", nil
 	}, 0, true
+}
+
+func formatIssueList(issues []store.Issue, counts map[int64]int, long bool) string {
+	var b strings.Builder
+	for _, issue := range issues {
+		fmt.Fprintf(&b, "%d\t%s\t%s", issue.ID, issue.Status, issue.Title)
+		if long {
+			actor, until := "", ""
+			if issue.Lease != nil {
+				actor = issue.Lease.Actor
+				until = issue.Lease.Until.UTC().Format(time.RFC3339Nano)
+			}
+			fmt.Fprintf(&b, "\t%s\t%s\t%d", actor, until, counts[issue.ID])
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 func formatLease(lease *store.Lease) string {

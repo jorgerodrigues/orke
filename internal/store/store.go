@@ -511,6 +511,28 @@ func ListIssues(ctx context.Context, db *sql.DB) ([]Issue, error) {
 	return issues, nil
 }
 
+func CountLogs(ctx context.Context, db *sql.DB) (map[int64]int, error) {
+	rows, err := db.QueryContext(ctx, "SELECT issue_id, COUNT(*) FROM log_entry GROUP BY issue_id")
+	if err != nil {
+		return nil, fmt.Errorf("count logs: %w", err)
+	}
+	defer rows.Close()
+
+	counts := map[int64]int{}
+	for rows.Next() {
+		var id int64
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, fmt.Errorf("count logs: %w", err)
+		}
+		counts[id] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("count logs: %w", err)
+	}
+	return counts, nil
+}
+
 func GetIssue(ctx context.Context, db *sql.DB, id int64) (Issue, error) {
 	if err := expireLeases(ctx, db, time.Now()); err != nil {
 		return Issue{}, err
