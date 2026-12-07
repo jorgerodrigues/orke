@@ -129,7 +129,7 @@ func classifySkill(exists bool, marker, skill, wantMarker, wantSkill []byte) str
 func skillDoc(version, guide string) string {
 	return "---\n" +
 		"name: orke\n" +
-		"description: \"Read open issues, claim the one that most advances the work, write the log as the work goes, set Waiting when the work is paused, and leave Done and Waiting alone.\"\n" +
+		"description: \"Read open issues, claim the one that most advances the work, write the log as the work goes, set Waiting when the work is paused, set Ready and claim it when the wait is over, and leave Done and Waiting alone.\"\n" +
 		"version: " + strconv.Quote(version) + "\n" +
 		"---\n" +
 		"\n" +

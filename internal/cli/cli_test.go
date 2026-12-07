@@ -711,7 +711,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"## Done stays Done\n" +
 	"\n" +
-	"Statuses are Backlog, Ready, In Progress, Waiting, Done, and Canceled. Any actor can set any status except leaving Done. A follow-up is a new issue. A note on cancel is encouraged. When the work is paused on a person, a review, or an external step, set Waiting. Setting Waiting clears the lease. Waiting can move to Backlog, Ready, In Progress, or Canceled.\n" +
+	"Statuses are Backlog, Ready, In Progress, Waiting, Done, and Canceled. Any actor can set any status except leaving Done. A follow-up is a new issue. A note on cancel is encouraged. When the work is paused on a person, a review, or an external step, set Waiting. Setting Waiting clears the lease. Waiting can move to Backlog, Ready, In Progress, or Canceled. When the wait is over, set Ready and claim it.\n" +
 	"\n" +
 	"`orke status -actor NAME -status STATUS [-note TEXT] ISSUE` sets the status. When the status is Canceled or Waiting and the note is not blank, the note is a log entry.\n" +
 	"\n" +
@@ -875,7 +875,7 @@ func wantSkillVersion() string {
 func wantSkillDoc(guide string) string {
 	return "---\n" +
 		"name: orke\n" +
-		"description: \"Read open issues, claim the one that most advances the work, write the log as the work goes, set Waiting when the work is paused, and leave Done and Waiting alone.\"\n" +
+		"description: \"Read open issues, claim the one that most advances the work, write the log as the work goes, set Waiting when the work is paused, set Ready and claim it when the wait is over, and leave Done and Waiting alone.\"\n" +
 		"version: \"" + wantSkillVersion() + "\"\n" +
 		"---\n" +
 		"\n" +
