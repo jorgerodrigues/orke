@@ -932,7 +932,7 @@ func AppendLog(ctx context.Context, db *sql.DB, ref, actor, body string, at time
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("add log entry: %w", err)
 	}
-	return held, nil
+	return (status == string(Ready) || status == string(InProgress)) && !held, nil
 }
 
 func checkLease(lease time.Duration) error {

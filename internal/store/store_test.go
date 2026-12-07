@@ -1398,8 +1398,8 @@ func TestLeaseLengthLogAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept, err := AppendLog(t.Context(), db, heldID, "Ada", "inside", now.Add(time.Minute))
-	if err != nil || !kept {
-		t.Fatalf("holder log held = %v, err %v", kept, err)
+	if err != nil || kept {
+		t.Fatalf("holder log warn = %v, err %v", kept, err)
 	}
 	got, err := GetIssue(t.Context(), db, heldIssue.ID)
 	if err != nil {
@@ -1415,8 +1415,8 @@ func TestLeaseLengthLogAndExpiry(t *testing.T) {
 	}
 	at := now.Add(30 * time.Second)
 	extended, err := AppendLog(t.Context(), db, nearID, "Ada", "still", at)
-	if err != nil || !extended {
-		t.Fatalf("near log held = %v, err %v", extended, err)
+	if err != nil || extended {
+		t.Fatalf("near log warn = %v, err %v", extended, err)
 	}
 	got, err = GetIssue(t.Context(), db, mustID(t, nearID))
 	if err != nil {
@@ -1427,8 +1427,8 @@ func TestLeaseLengthLogAndExpiry(t *testing.T) {
 	}
 
 	other, err := AppendLog(t.Context(), db, heldID, "Bea", "    go test ./...\n", now.Add(time.Minute))
-	if err != nil || other {
-		t.Fatalf("non-holder held = %v, err %v", other, err)
+	if err != nil || !other {
+		t.Fatalf("non-holder warn = %v, err %v", other, err)
 	}
 	got, err = GetIssue(t.Context(), db, heldIssue.ID)
 	if err != nil {

@@ -824,7 +824,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"Every issue has a log from the moment it is created. Each entry is an actor name, a time, and a Markdown body. The log is the conversation about that work. Any actor can write an entry.\n" +
 	"\n" +
-	"`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry. The body is stored as given. A log by the actor who holds the lease moves the expiry to 15 minutes from now when that is later. A longer lease is left as it is. A log by someone who does not hold the lease still writes the entry and prints one warning.\n" +
+	"`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry. The body is stored as given. A log by the actor who holds the lease moves the expiry to 15 minutes from now when that is later. A longer lease is left as it is. A log on Ready or In Progress by an actor who does not hold the lease still writes the entry and prints one warning. A log on Waiting, Backlog, or Done writes the entry and prints no warning.\n" +
 	"\n" +
 	"## Done stays Done\n" +
 	"\n" +
@@ -1428,4 +1428,58 @@ func leaseStamp(t *testing.T, show string) string {
 		t.Fatalf("show = %q", show)
 	}
 	return stamp
+}
+
+func TestRunLogWarningFollowsStatus(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	create := func(title string) string {
+		t.Helper()
+		code, stdout, stderr := run("-db", path, "issue", "create", "-title", title, "-description", "body")
+		if code != 0 {
+			t.Fatalf("create %s = %d, stderr %s", title, code, stderr)
+		}
+		return strings.TrimSpace(stdout)
+	}
+	set := func(id, status string) {
+		t.Helper()
+		if code, _, stderr := run("-db", path, "status", "-actor", "Ada", "-status", status, id); code != 0 {
+			t.Fatalf("status %s = %d, stderr %s", status, code, stderr)
+		}
+	}
+
+	backlog := create("Backlog work")
+	ready := create("Ready work")
+	set(ready, "Ready")
+	waiting := create("Waiting work")
+	set(waiting, "Waiting")
+	done := create("Done work")
+	set(done, "Done")
+	canceled := create("Canceled work")
+	set(canceled, "Canceled")
+
+	cases := []struct {
+		id   string
+		body string
+		warn bool
+	}{
+		{backlog, "backlog note", false},
+		{ready, "ready note", true},
+		{waiting, "waiting note", false},
+		{done, "done note", false},
+		{canceled, "canceled note", false},
+	}
+	for _, tc := range cases {
+		code, stdout, stderr := run("-db", path, "log", "-actor", "Ada", "-body", tc.body, tc.id)
+		wantErr := ""
+		if tc.warn {
+			wantErr = "warning: Ada does not hold the lease\n"
+		}
+		if code != 0 || stdout != "" || stderr != wantErr {
+			t.Fatalf("log %s = %d, stdout %q, stderr %q", tc.body, code, stdout, stderr)
+		}
+		code, show, stderr := run("-db", path, "issue", "show", tc.id)
+		if code != 0 || !strings.Contains(show, tc.body+"\n") {
+			t.Fatalf("show %s = %d, stdout %q, stderr %s", tc.body, code, show, stderr)
+		}
+	}
 }

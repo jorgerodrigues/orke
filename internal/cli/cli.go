@@ -369,11 +369,11 @@ func parseActorCommand(name string, args []string, stderr io.Writer) (command, i
 		text := *body
 		who := strings.TrimSpace(*actor)
 		return func(ctx context.Context, db *sql.DB) (string, error) {
-			held, err := store.AppendLog(ctx, db, ref, who, text, time.Now())
+			warn, err := store.AppendLog(ctx, db, ref, who, text, time.Now())
 			if err != nil {
 				return "", err
 			}
-			if !held {
+			if warn {
 				fmt.Fprintf(stderr, "warning: %s does not hold the lease\n", who)
 			}
 			return "", nil
