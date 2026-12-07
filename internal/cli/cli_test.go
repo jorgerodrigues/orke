@@ -617,6 +617,50 @@ func TestRunClaimRenewReleaseAndLog(t *testing.T) {
 	}
 }
 
+func TestRunWaiting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, _, stderr := run("-db", path, "issue", "create", "-title", "Door", "-description", "stuck"); code != 0 {
+		t.Fatalf("create = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "status", "-actor", "Ada", "-status", "Ready", "1"); code != 0 {
+		t.Fatalf("ready = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "claim", "-actor", "Ada", "1"); code != 0 {
+		t.Fatalf("claim = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "status", "-actor", "Bea", "-status", "Waiting", "-note", "    review\n", "1"); code != 0 {
+		t.Fatalf("waiting = %d, stderr %s", code, stderr)
+	}
+	code, stdout, stderr := run("-db", path, "issue", "show", "1")
+	if code != 0 || !strings.Contains(stdout, "status: Waiting\n") || strings.Contains(stdout, "lease:") || !strings.Contains(stdout, "    review\n") {
+		t.Fatalf("show waiting = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, _, stderr := run("-db", path, "claim", "-actor", "Ada", "1"); code != 1 || !strings.Contains(stderr, "not ready") {
+		t.Fatalf("claim waiting = %d, stderr %s", code, stderr)
+	}
+
+	if code, _, stderr := run("-db", path, "issue", "create", "-title", "Window", "-description", "draft"); code != 0 {
+		t.Fatalf("create window = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "status", "-actor", "Ada", "-status", "Waiting", "2"); code != 0 {
+		t.Fatalf("waiting without note = %d, stderr %s", code, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "2")
+	if code != 0 || !strings.HasSuffix(stdout, "description:\ndraft\nlog:\n\n") || strings.Contains(stdout, "lease:") {
+		t.Fatalf("show quiet = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if code, _, stderr := run("-db", path, "status", "-actor", "Ada", "-status", "Ready", "2"); code != 0 {
+		t.Fatalf("ready again = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "claim", "-actor", "Ada", "2"); code != 0 {
+		t.Fatalf("claim after waiting = %d, stderr %s", code, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "2")
+	if code != 0 || !strings.Contains(stdout, "status: In Progress\n") || !strings.Contains(stdout, "lease: Ada ") {
+		t.Fatalf("show claimed = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+}
+
 func TestRunDatabaseErrorExitsOne(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file")
@@ -649,7 +693,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"Run `orke issue list`. Then run `orke issue show ID` for every issue that is not Done or Canceled. Read the title, the description, and the log. Pick the issue that most advances the work. There is no queue. There is no block.\n" +
 	"\n" +
-	"The issue must be Ready. Claim it by name. Claiming sets In Progress and holds the lease for 15 minutes.\n" +
+	"The issue must be Ready. Claim it by name. Claiming sets In Progress and holds the lease for 15 minutes. Leave Waiting alone. Waiting is paused on a person, a review, or an external step, and another agent must not pick it up.\n" +
 	"\n" +
 	"Write the log as the work goes.\n" +
 	"\n" +
@@ -657,7 +701,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"`orke renew -actor NAME ISSUE` starts a fresh 15 minutes from now. The actor must hold the lease.\n" +
 	"\n" +
-	"`orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it. When a lease runs out, the issue returns to Ready and the log stays.\n" +
+	"`orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it. When a lease runs out, the issue returns to Ready and the log stays. Expiry does not set Waiting.\n" +
 	"\n" +
 	"## The log\n" +
 	"\n" +
@@ -667,9 +711,9 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"## Done stays Done\n" +
 	"\n" +
-	"Statuses are Backlog, Ready, In Progress, Done, and Canceled. Any actor can set any status except leaving Done. A follow-up is a new issue. A note on cancel is encouraged.\n" +
+	"Statuses are Backlog, Ready, In Progress, Waiting, Done, and Canceled. Any actor can set any status except leaving Done. A follow-up is a new issue. A note on cancel is encouraged. When the work is paused on a person, a review, or an external step, set Waiting. Setting Waiting clears the lease. Waiting can move to Backlog, Ready, In Progress, or Canceled.\n" +
 	"\n" +
-	"`orke status -actor NAME -status STATUS [-note TEXT] ISSUE` sets the status. When the status is Canceled and the note is not blank, the note is a log entry.\n" +
+	"`orke status -actor NAME -status STATUS [-note TEXT] ISSUE` sets the status. When the status is Canceled or Waiting and the note is not blank, the note is a log entry.\n" +
 	"\n" +
 	"## Commands\n" +
 	"\n" +
@@ -831,7 +875,7 @@ func wantSkillVersion() string {
 func wantSkillDoc(guide string) string {
 	return "---\n" +
 		"name: orke\n" +
-		"description: \"Read open issues, claim the one that most advances the work, write the log as the work goes, and leave Done alone.\"\n" +
+		"description: \"Read open issues, claim the one that most advances the work, write the log as the work goes, set Waiting when the work is paused, and leave Done and Waiting alone.\"\n" +
 		"version: \"" + wantSkillVersion() + "\"\n" +
 		"---\n" +
 		"\n" +

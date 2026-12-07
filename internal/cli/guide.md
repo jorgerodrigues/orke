@@ -10,7 +10,7 @@ Use orke for a piece of work that needs a title, a description, a status, and a 
 
 Run `orke issue list`. Then run `orke issue show ID` for every issue that is not Done or Canceled. Read the title, the description, and the log. Pick the issue that most advances the work. There is no queue. There is no block.
 
-The issue must be Ready. Claim it by name. Claiming sets In Progress and holds the lease for 15 minutes.
+The issue must be Ready. Claim it by name. Claiming sets In Progress and holds the lease for 15 minutes. Leave Waiting alone. Waiting is paused on a person, a review, or an external step, and another agent must not pick it up.
 
 Write the log as the work goes.
 
@@ -18,7 +18,7 @@ Write the log as the work goes.
 
 `orke renew -actor NAME ISSUE` starts a fresh 15 minutes from now. The actor must hold the lease.
 
-`orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it. When a lease runs out, the issue returns to Ready and the log stays.
+`orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it. When a lease runs out, the issue returns to Ready and the log stays. Expiry does not set Waiting.
 
 ## The log
 
@@ -28,9 +28,9 @@ Every issue has a log from the moment it is created. Each entry is an actor name
 
 ## Done stays Done
 
-Statuses are Backlog, Ready, In Progress, Done, and Canceled. Any actor can set any status except leaving Done. A follow-up is a new issue. A note on cancel is encouraged.
+Statuses are Backlog, Ready, In Progress, Waiting, Done, and Canceled. Any actor can set any status except leaving Done. A follow-up is a new issue. A note on cancel is encouraged. When the work is paused on a person, a review, or an external step, set Waiting. Setting Waiting clears the lease. Waiting can move to Backlog, Ready, In Progress, or Canceled.
 
-`orke status -actor NAME -status STATUS [-note TEXT] ISSUE` sets the status. When the status is Canceled and the note is not blank, the note is a log entry.
+`orke status -actor NAME -status STATUS [-note TEXT] ISSUE` sets the status. When the status is Canceled or Waiting and the note is not blank, the note is a log entry.
 
 ## Commands
 

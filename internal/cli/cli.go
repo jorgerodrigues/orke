@@ -377,8 +377,8 @@ func parseStatusCommand(args []string, stderr io.Writer) (command, int, bool) {
 		fs.PrintDefaults()
 	}
 	actor := fs.String("actor", "", "display name")
-	status := fs.String("status", "", "Backlog, Ready, In Progress, Done, or Canceled")
-	note := fs.String("note", "", "optional note when canceling")
+	status := fs.String("status", "", "Backlog, Ready, In Progress, Waiting, Done, or Canceled")
+	note := fs.String("note", "", "optional note when canceling or waiting")
 	if code, ok := parseArgs(fs, args, 1); !ok {
 		return nil, code, false
 	}

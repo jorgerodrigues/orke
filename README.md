@@ -36,7 +36,7 @@ The file defaults to `orke/orke.db` under the user config directory. `-db` selec
 - `orke renew -actor NAME ISSUE` starts a fresh 15 minutes from now. The actor must hold the lease.
 - `orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it.
 - `orke log -actor NAME -body MARKDOWN ISSUE` appends a log entry. The body is stored as given. When a lease runs out, the issue returns to Ready and the log stays.
-- `orke status -actor NAME -status STATUS [-note TEXT] ISSUE` sets Backlog, Ready, In Progress, Done, or Canceled. Done cannot be left. A note on cancel is optional and, when given, is a log entry.
+- `orke status -actor NAME -status STATUS [-note TEXT] ISSUE` sets Backlog, Ready, In Progress, Waiting, Done, or Canceled. Done cannot be left. A note on cancel or Waiting is optional and, when given, is a log entry.
 - `orke guide` prints Markdown an agent can follow. It covers when to use orke, how to choose and claim, the log, Done stays Done, and the commands. It does not open the database.
 - `orke skill install` writes the guide into each detected host skill directory and into `~/.agents/skills/orke`. It stamps the version and writes a marker. It refuses to replace a directory it did not write. `orke skill check` compares those files with the binary. `--agent NAME` selects one host. `--json` prints the results as JSON. The commands do not open the database or the network, and they do not write `AGENTS.md`.
 
