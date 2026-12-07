@@ -24,7 +24,7 @@ Write the log as the work goes.
 
 Every issue has a log from the moment it is created. Each entry is an actor name, a time, and a Markdown body. The log is the conversation about that work. Any actor can write an entry.
 
-`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry. The body is stored as given. A log by the actor who holds the lease moves the expiry to 15 minutes from now when that is later. A longer lease is left as it is. A log on Ready or In Progress by an actor who does not hold the lease still writes the entry and prints one warning. A log on Waiting, Backlog, or Done writes the entry and prints no warning.
+`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry. The body is stored as given. `-body -` reads stdin until EOF. `-body-file PATH` reads the file. Passing `-body` and `-body-file` together is a usage error. A missing file is a usage error and names the path. A log by the actor who holds the lease moves the expiry to 15 minutes from now when that is later. A longer lease is left as it is. A log on Ready or In Progress by an actor who does not hold the lease still writes the entry and prints one warning. A log on Waiting, Backlog, or Done writes the entry and prints no warning.
 
 ## Done stays Done
 
@@ -34,13 +34,13 @@ Statuses are Backlog, Ready, In Progress, Waiting, Done, and Canceled. Any actor
 
 ## Commands
 
-`orke issue create -title T -description D` stores an issue and prints its id. The title is one line and is trimmed. The description is Markdown and is stored as given. A new issue starts in Backlog.
+`orke issue create -title T -description D` stores an issue and prints its id. The title is one line and is trimmed. The description is Markdown and is stored as given. `-description -` reads stdin until EOF. `-description-file PATH` reads the file. Passing `-description` and `-description-file` together is a usage error. A missing file is a usage error and names the path. A new issue starts in Backlog.
 
 `orke issue list` prints one line per issue, ordered by id. Each line is the id, the status, and the title, separated by tabs.
 
 `orke issue show ID` prints the id, the status, the title, the description, and the log. When the issue is in a project, the output includes that project id.
 
-`orke issue update [-title T] [-description D] ID` changes the title, the description, or both. The title is one line and is trimmed. The description is stored as given. A description that is blank after trimming is rejected.
+`orke issue update [-title T] [-description D] ID` changes the title, the description, or both. The title is one line and is trimmed. The description is stored as given. A description that is blank after trimming is rejected. `-description -` reads stdin until EOF. `-description-file PATH` reads the file. Passing `-description` and `-description-file` together is a usage error. A missing file is a usage error and names the path.
 
 `orke issue delete ID` removes the issue and its log. Any actor can update or delete an issue. The reference is the id.
 
