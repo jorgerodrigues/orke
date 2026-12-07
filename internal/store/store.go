@@ -21,6 +21,7 @@ const (
 	Backlog    Status = "Backlog"
 	Ready      Status = "Ready"
 	InProgress Status = "In Progress"
+	Waiting    Status = "Waiting"
 	Done       Status = "Done"
 	Canceled   Status = "Canceled"
 )
@@ -65,15 +66,17 @@ var (
 	ErrStatus    = errors.New("unknown status")
 )
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 const leaseDuration = 15 * time.Minute
+
+const statusValuesSQL = `'Backlog','Ready','In Progress','Waiting','Done','Canceled'`
 
 const createIssueTableSQL = `CREATE TABLE issue (
 	id INTEGER PRIMARY KEY,
 	title TEXT NOT NULL,
 	description TEXT NOT NULL,
-	status TEXT NOT NULL CHECK (status IN ('Backlog','Ready','In Progress','Done','Canceled'))
+	status TEXT NOT NULL CHECK (status IN (` + statusValuesSQL + `))
 )`
 
 const createLogEntryTableSQL = `CREATE TABLE log_entry (
@@ -138,7 +141,16 @@ func Open(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-func migrate(db *sql.DB) error {
+func migrate(db *sql.DB) (err error) {
+	if _, err = db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
+		return fmt.Errorf("disable foreign keys: %w", err)
+	}
+	defer func() {
+		if _, fkErr := db.Exec("PRAGMA foreign_keys = ON"); fkErr != nil && err == nil {
+			err = fmt.Errorf("enable foreign keys: %w", fkErr)
+		}
+	}()
+
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin schema: %w", err)
@@ -179,11 +191,51 @@ func migrate(db *sql.DB) error {
 			return fmt.Errorf("add lease until: %w", err)
 		}
 	}
+	if version >= 1 && version < 4 {
+		if err := widenIssueStatus(tx); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return fmt.Errorf("set schema version: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit schema: %w", err)
+	}
+	return nil
+}
+
+func widenIssueStatus(tx *sql.Tx) error {
+	statements := []string{
+		`CREATE TABLE issue_new (
+	id INTEGER PRIMARY KEY,
+	title TEXT NOT NULL,
+	description TEXT NOT NULL,
+	status TEXT NOT NULL CHECK (status IN (` + statusValuesSQL + `)),
+	project_id INTEGER REFERENCES project(id),
+	lease_actor TEXT,
+	lease_until INTEGER
+)`,
+		`INSERT INTO issue_new (id, title, description, status, project_id, lease_actor, lease_until)
+SELECT id, title, description, status, project_id, lease_actor, lease_until FROM issue`,
+		`DROP TABLE issue`,
+		`ALTER TABLE issue_new RENAME TO issue`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("widen issue status: %w", err)
+		}
+	}
+	rows, err := tx.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		return fmt.Errorf("widen issue status: %w", err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return fmt.Errorf("widen issue status: foreign key mismatch")
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("widen issue status: %w", err)
 	}
 	return nil
 }
@@ -546,7 +598,7 @@ func scanIssue(row interface{ Scan(dest ...any) error }) (Issue, error) {
 
 func parseStatus(s string) (Status, error) {
 	switch status := Status(s); status {
-	case Backlog, Ready, InProgress, Done, Canceled:
+	case Backlog, Ready, InProgress, Waiting, Done, Canceled:
 		return status, nil
 	}
 	return "", fmt.Errorf("%w %q", ErrStatus, s)
@@ -730,7 +782,7 @@ func SetStatus(ctx context.Context, db *sql.DB, ref, actor, next, note string, a
 	if n == 0 {
 		return Issue{}, fmt.Errorf("issue %d %w", id, ErrDone)
 	}
-	if status == Canceled && strings.TrimSpace(note) != "" {
+	if (status == Canceled || status == Waiting) && strings.TrimSpace(note) != "" {
 		if err := AddLogEntry(ctx, db, id, actor, at, note); err != nil {
 			return Issue{}, err
 		}
