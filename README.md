@@ -19,7 +19,7 @@ go install github.com/jorgerodrigues/orke/cmd/orke@latest
 orke skill install
 ```
 
-The file defaults to `orke/orke.db` under the user config directory. `-db` selects another path and goes before the command.
+The file defaults to `orke/orke.db` under the user config directory. When `ORKE_DB` is set and not empty, that path is the file. `-db` overrides `ORKE_DB` and can come before the command or after it.
 
 ## Issues
 

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -33,13 +32,9 @@ type skillResult struct {
 	Status string `json:"status"`
 }
 
-func runSkill(name string, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("orke skill "+name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		fmt.Fprint(stderr, usage)
-		fs.PrintDefaults()
-	}
+func runSkill(name string, args []string, stdout, stderr io.Writer, root *dbFlag, dbHelp string) int {
+	var sub dbFlag
+	fs := newFlagSet("orke skill "+name, stderr, &sub, dbHelp)
 	if name != "install" && name != "check" {
 		fmt.Fprintf(stderr, "unknown command %q\n", "skill "+name)
 		fs.Usage()
@@ -49,6 +44,10 @@ func runSkill(name string, args []string, stdout, stderr io.Writer) int {
 	asJSON := fs.Bool("json", false, "print one JSON array")
 	if code, ok := parseArgs(fs, args, 0); !ok {
 		return code
+	}
+	if _, err := mergeDB(*root, sub); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
 	}
 	known := slices.ContainsFunc(skillHostTable(), func(h skillHost) bool { return h.agent == *agent })
 	if *agent != "" && *agent != sharedAgent && !known {
