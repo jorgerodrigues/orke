@@ -826,8 +826,11 @@ func AppendLog(ctx context.Context, db *sql.DB, ref, actor, body string, at time
 
 func displayName(actor string) (string, error) {
 	actor = strings.TrimSpace(actor)
-	if actor == "" {
+	switch {
+	case actor == "":
 		return "", fmt.Errorf("actor is %w", ErrRequired)
+	case strings.ContainsAny(actor, "\r\n\t"):
+		return "", ErrName
 	}
 	return actor, nil
 }
