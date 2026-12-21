@@ -1585,6 +1585,39 @@ func TestOpenReadOnlyExpiredLeaseAndMissingDB(t *testing.T) {
 	}
 }
 
+func TestOpenReadOnlySchemaV3(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "v3.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateIssue(t.Context(), db, "Legacy", "body"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
+
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatalf("OpenReadOnly(v3) failed: %v", err)
+	}
+	defer ro.Close()
+
+	issues, err := ListIssues(t.Context(), ro)
+	if err != nil || len(issues) != 1 || issues[0].Title != "Legacy" {
+		t.Fatalf("ListIssues(v3) = %+v, err %v", issues, err)
+	}
+}
+
 func TestClaimRaceOnExpiredLease(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orke.db")
 	db, err := Open(path)

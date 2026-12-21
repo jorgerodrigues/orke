@@ -69,7 +69,10 @@ var (
 	ErrDBNotExist = errors.New("database does not exist")
 )
 
-const schemaVersion = 4
+const (
+	schemaVersion            = 4
+	minReadOnlySchemaVersion = 3
+)
 
 const (
 	DefaultLease = 15 * time.Minute
@@ -188,7 +191,7 @@ func OpenReadOnly(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("schema version %d is newer than %d", version, schemaVersion)
 	}
-	if version < schemaVersion {
+	if version < minReadOnlySchemaVersion {
 		_ = db.Close()
 		return nil, fmt.Errorf("schema version %d is older than %d; open writable to migrate", version, schemaVersion)
 	}
