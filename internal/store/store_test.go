@@ -1398,8 +1398,8 @@ func TestLeaseLengthLogAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept, err := AppendLog(t.Context(), db, heldID, "Ada", "inside", now.Add(time.Minute))
-	if err != nil || kept {
-		t.Fatalf("holder log warn = %v, err %v", kept, err)
+	if err != nil || kept.WarnNotHolder || kept.LeaseExtended || kept.LeaseUntil == nil || !kept.LeaseUntil.Equal(heldIssue.Lease.Until) {
+		t.Fatalf("holder log = %+v, err %v", kept, err)
 	}
 	got, err := GetIssue(t.Context(), db, heldIssue.ID)
 	if err != nil {
@@ -1415,8 +1415,8 @@ func TestLeaseLengthLogAndExpiry(t *testing.T) {
 	}
 	at := now.Add(30 * time.Second)
 	extended, err := AppendLog(t.Context(), db, nearID, "Ada", "still", at)
-	if err != nil || extended {
-		t.Fatalf("near log warn = %v, err %v", extended, err)
+	if err != nil || extended.WarnNotHolder || !extended.LeaseExtended || extended.LeaseUntil == nil || !extended.LeaseUntil.Equal(at.Add(DefaultLease)) {
+		t.Fatalf("near log = %+v, err %v", extended, err)
 	}
 	got, err = GetIssue(t.Context(), db, mustID(t, nearID))
 	if err != nil {
@@ -1427,8 +1427,8 @@ func TestLeaseLengthLogAndExpiry(t *testing.T) {
 	}
 
 	other, err := AppendLog(t.Context(), db, heldID, "Bea", "    go test ./...\n", now.Add(time.Minute))
-	if err != nil || !other {
-		t.Fatalf("non-holder warn = %v, err %v", other, err)
+	if err != nil || !other.WarnNotHolder || other.LeaseExtended {
+		t.Fatalf("non-holder log = %+v, err %v", other, err)
 	}
 	got, err = GetIssue(t.Context(), db, heldIssue.ID)
 	if err != nil {
@@ -1493,4 +1493,265 @@ func mustID(t *testing.T, id string) int64 {
 		t.Fatal(err)
 	}
 	return n
+}
+
+func TestOpenReadOnlyExpiredLeaseAndMissingDB(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.db")
+	if _, err := OpenReadOnly(missing); !errors.Is(err, ErrDBNotExist) {
+		t.Fatalf("OpenReadOnly(missing) = %v, want ErrDBNotExist", err)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("OpenReadOnly created missing file: %v", err)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "orke.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := CreateProject(t.Context(), db, "Fevi", "Ada", "https://example.test/fevi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue, err := CreateIssueInProject(t.Context(), db, "Search controls", "desc", &project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetStatus(t.Context(), db, strconv.FormatInt(issue.ID, 10), "Ada", string(Ready), "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().UTC().Add(-time.Hour)
+	if _, err := Claim(t.Context(), db, strconv.FormatInt(issue.ID, 10), "Ada", past, DefaultLease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AppendLog(t.Context(), db, strconv.FormatInt(issue.ID, 10), "Ada", "line one\nline two", past.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(dir, 0o755)
+		_ = os.Chmod(path, 0o644)
+	})
+
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatalf("OpenReadOnly failed: %v", err)
+	}
+	defer ro.Close()
+
+	issues, err := ListIssues(t.Context(), ro)
+	if err != nil {
+		t.Fatalf("ListIssues read-only failed: %v", err)
+	}
+	if len(issues) != 1 || issues[0].Status != Ready || issues[0].Lease != nil {
+		t.Fatalf("ListIssues read-only = %+v", issues)
+	}
+
+	got, err := GetIssue(t.Context(), ro, issue.ID)
+	if err != nil {
+		t.Fatalf("GetIssue read-only failed: %v", err)
+	}
+	if got.Status != Ready || got.Lease != nil || len(got.Log) != 2 {
+		t.Fatalf("GetIssue read-only = status %s lease %v log %+v", got.Status, got.Lease, got.Log)
+	}
+	if got.Log[0].Body != "line one\nline two" || got.Log[1].Actor != "orke" {
+		t.Fatalf("GetIssue read-only log = %+v", got.Log)
+	}
+
+	counts, err := CountLogs(t.Context(), ro)
+	if err != nil {
+		t.Fatalf("CountLogs read-only failed: %v", err)
+	}
+	if counts[issue.ID] != 2 {
+		t.Fatalf("CountLogs read-only = %d, want 2", counts[issue.ID])
+	}
+
+	summary, err := GetProjectSummary(t.Context(), ro, project.ID)
+	if err != nil {
+		t.Fatalf("GetProjectSummary read-only failed: %v", err)
+	}
+	if summary.Counts[Ready] != 1 || len(summary.Issues) != 1 || summary.Issues[0].LogCount != 2 || summary.Issues[0].LatestLog == nil || summary.Issues[0].LatestLog.Actor != "orke" {
+		t.Fatalf("GetProjectSummary read-only = %+v", summary)
+	}
+}
+
+func TestClaimRaceOnExpiredLease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue, err := CreateIssue(t.Context(), db, "Expired race", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().UTC().Add(-time.Hour)
+	if _, err := SetStatus(t.Context(), db, strconv.FormatInt(issue.ID, 10), "Ada", string(Ready), "", past); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(t.Context(), db, strconv.FormatInt(issue.ID, 10), "Ada", past, DefaultLease); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 8
+	now := time.Now().UTC()
+	var wg sync.WaitGroup
+	wins := make(chan string, n)
+	errs := make(chan error, n)
+	start := make(chan struct{})
+	for i := range n {
+		wg.Add(1)
+		actor := "Worker-" + strconv.Itoa(i)
+		go func() {
+			defer wg.Done()
+			<-start
+			conn, err := Open(path)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer conn.Close()
+			_, err = Claim(t.Context(), conn, "1", actor, now, DefaultLease)
+			if err == nil {
+				wins <- actor
+				return
+			}
+			if !errors.Is(err, ErrNotReady) {
+				errs <- err
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(wins)
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if got := len(wins); got != 1 {
+		t.Fatalf("claims won = %d, want 1", got)
+	}
+
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	got, err := GetIssue(t.Context(), ro, issue.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != InProgress || len(got.Log) != 1 || got.Log[0].Actor != "orke" {
+		t.Fatalf("post-race issue = status %s log %+v", got.Status, got.Log)
+	}
+}
+
+func TestCreateIssueInProjectAndSummaries(t *testing.T) {
+	db := openTemp(t)
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	missing := int64(99)
+	if _, err := CreateIssueInProject(t.Context(), db, "Orphan", "body", &missing); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing project error = %v, want ErrNotFound", err)
+	}
+	if issues, err := ListIssues(t.Context(), db); err != nil || len(issues) != 0 {
+		t.Fatalf("failed create left issues = %+v, err %v", issues, err)
+	}
+
+	p1, err := CreateProject(t.Context(), db, "Alpha", "Ada", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i1, err := CreateIssueInProject(t.Context(), db, "Task 1", "body 1", &p1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i1.ProjectID == nil || *i1.ProjectID != p1.ID {
+		t.Fatalf("ProjectID = %v, want %d", i1.ProjectID, p1.ID)
+	}
+	i2, err := CreateIssueInProject(t.Context(), db, "Task 2", "body 2", &p1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetStatus(t.Context(), db, strconv.FormatInt(i2.ID, 10), "Ada", string(Done), "", now); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= 4; n++ {
+		body := "entry " + strconv.Itoa(n) + "\nsecond line"
+		if _, err := AppendLog(t.Context(), db, strconv.FormatInt(i1.ID, 10), "Ada", body, now.Add(time.Duration(n)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, total, err := GetIssueLast(t.Context(), db, i1.ID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 4 || len(got.Log) != 2 || got.Log[0].Body != "entry 3\nsecond line" || got.Log[1].Body != "entry 4\nsecond line" {
+		t.Fatalf("GetIssueLast = total %d log %+v", total, got.Log)
+	}
+
+	open, err := ListIssueSummaries(t.Context(), db, ListFilter{ProjectID: &p1.ID, OpenOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 1 || open[0].ID != i1.ID || open[0].LogCount != 4 || open[0].LatestLog == nil || open[0].LatestLog.Body != "entry 4\nsecond line" {
+		t.Fatalf("ListIssueSummaries open = %+v", open)
+	}
+}
+
+func TestRenewErrorMessages(t *testing.T) {
+	db := openTemp(t)
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	i1, _ := CreateIssue(t.Context(), db, "Expired", "body")
+	SetStatus(t.Context(), db, strconv.FormatInt(i1.ID, 10), "Ada", string(Ready), "", now)
+	Claim(t.Context(), db, strconv.FormatInt(i1.ID, 10), "Ada", now, DefaultLease)
+	_, err := Renew(t.Context(), db, strconv.FormatInt(i1.ID, 10), "Ada", now.Add(time.Hour), DefaultLease)
+	if !errors.Is(err, ErrNotClaimed) {
+		t.Fatalf("expired renew err = %v, want ErrNotClaimed", err)
+	}
+	if got := err.Error(); got == "" || !containsAll(got, "expired", "Ready", "claim") {
+		t.Fatalf("expired renew err = %q", got)
+	}
+
+	i2, _ := CreateIssue(t.Context(), db, "HeldByOther", "body")
+	SetStatus(t.Context(), db, strconv.FormatInt(i2.ID, 10), "Bea", string(Ready), "", now)
+	Claim(t.Context(), db, strconv.FormatInt(i2.ID, 10), "Bea", now, DefaultLease)
+	_, err = Renew(t.Context(), db, strconv.FormatInt(i2.ID, 10), "Ada", now.Add(time.Minute), DefaultLease)
+	if !errors.Is(err, ErrNotHolder) {
+		t.Fatalf("other holder renew err = %v, want ErrNotHolder", err)
+	}
+	if got := err.Error(); !containsAll(got, "Bea", "held by") {
+		t.Fatalf("other holder renew err = %q", got)
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		found := false
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
