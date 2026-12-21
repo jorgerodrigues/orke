@@ -54,6 +54,14 @@ func TestRunOpensDatabase(t *testing.T) {
 	if stdout != "" {
 		t.Fatalf("stdout = %q", stdout)
 	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("read-only issue list created a database: %v", err)
+	}
+
+	code, stdout, stderr = run("-db", path, "issue", "create", "-title", "First", "-description", "body")
+	if code != 0 || stdout != "1\n" {
+		t.Fatalf("Run(-db issue create) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
@@ -78,11 +86,16 @@ func TestRunOpensDefaultDatabase(t *testing.T) {
 	}
 
 	code, stdout, stderr = run("issue", "list")
-	if code != 0 {
-		t.Fatalf("Run(issue list) = %d, stderr %s", code, stderr)
+	if code != 0 || stdout != "" {
+		t.Fatalf("Run(issue list) = %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
-	if stdout != "" {
-		t.Fatalf("stdout = %q", stdout)
+	if _, err := os.Stat(want); !os.IsNotExist(err) {
+		t.Fatalf("read-only issue list created default database: %v", err)
+	}
+
+	code, stdout, stderr = run("issue", "create", "-title", "First", "-description", "body")
+	if code != 0 || stdout != "1\n" {
+		t.Fatalf("Run(issue create) = %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
 	if _, err := os.Stat(want); err != nil {
 		t.Fatal(err)
@@ -98,6 +111,14 @@ func TestRunORKE_DBOpensThatFile(t *testing.T) {
 	if code != 0 || stdout != "" {
 		t.Fatalf("Run(issue list) = %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("issue list created ORKE_DB file: %v", err)
+	}
+
+	code, stdout, stderr = run("issue", "create", "-title", "Env", "-description", "body")
+	if code != 0 || stdout != "1\n" {
+		t.Fatalf("Run(issue create) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
@@ -106,9 +127,9 @@ func TestRunORKE_DBOpensThatFile(t *testing.T) {
 	}
 
 	t.Setenv("ORKE_DB", "")
-	code, stdout, stderr = run("issue", "list")
-	if code != 0 || stdout != "" {
-		t.Fatalf("empty ORKE_DB = %d, stdout %q, stderr %s", code, stdout, stderr)
+	code, stdout, stderr = run("issue", "create", "-title", "Default", "-description", "body")
+	if code != 0 || stdout != "1\n" {
+		t.Fatalf("empty ORKE_DB create = %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(config, "orke", "orke.db")); err != nil {
 		t.Fatal(err)
@@ -121,9 +142,9 @@ func TestRunDBFlagOverridesORKE_DB(t *testing.T) {
 	flagPath := filepath.Join(t.TempDir(), "flag.db")
 	t.Setenv("ORKE_DB", envPath)
 
-	code, stdout, stderr := run("-db", flagPath, "issue", "list")
-	if code != 0 || stdout != "" {
-		t.Fatalf("Run(-db issue list) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	code, stdout, stderr := run("-db", flagPath, "issue", "create", "-title", "A", "-description", "body")
+	if code != 0 || stdout != "1\n" {
+		t.Fatalf("Run(-db issue create) = %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
 	if _, err := os.Stat(flagPath); err != nil {
 		t.Fatal(err)
@@ -133,9 +154,9 @@ func TestRunDBFlagOverridesORKE_DB(t *testing.T) {
 	}
 
 	flagPath = filepath.Join(t.TempDir(), "flag-after.db")
-	code, stdout, stderr = run("issue", "list", "-db", flagPath)
-	if code != 0 || stdout != "" {
-		t.Fatalf("Run(issue list -db) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	code, stdout, stderr = run("issue", "create", "-db", flagPath, "-title", "B", "-description", "body")
+	if code != 0 || stdout != "1\n" {
+		t.Fatalf("Run(issue create -db) = %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
 	if _, err := os.Stat(flagPath); err != nil {
 		t.Fatal(err)
@@ -148,9 +169,9 @@ func TestRunDBFlagOverridesORKE_DB(t *testing.T) {
 func TestRunDBFlagAfterSubcommand(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orke.db")
 
-	code, stdout, stderr := run("issue", "list", "-db", path)
-	if code != 0 || stdout != "" {
-		t.Fatalf("Run(issue list -db) = %d, stdout %q, stderr %s", code, stdout, stderr)
+	code, stdout, stderr := run("issue", "create", "-db", path, "-title", "A", "-description", "body")
+	if code != 0 || stdout != "1\n" {
+		t.Fatalf("Run(issue create -db) = %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
@@ -183,8 +204,8 @@ func TestRunDifferingDBFlagsExit2(t *testing.T) {
 		}
 	}
 
-	code, stdout, stderr := run("-db", a, "issue", "list", "-db", a)
-	if code != 0 || stdout != "" {
+	code, stdout, stderr := run("-db", a, "issue", "create", "-db", a, "-title", "Same", "-description", "body")
+	if code != 0 || stdout != "1\n" {
 		t.Fatalf("Run(same -db twice) = %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
 	if _, err := os.Stat(a); err != nil {
@@ -317,8 +338,8 @@ func TestRunRejectsUsageWithoutCreatingDatabase(t *testing.T) {
 		})
 	}
 
-	if code, _, stderr := run("-db", path, "issue", "list"); code != 0 {
-		t.Fatalf("Run(issue list) = %d, stderr %s", code, stderr)
+	if code, _, stderr := run("-db", path, "issue", "create", "-title", "Created", "-description", "body"); code != 0 {
+		t.Fatalf("Run(issue create) = %d, stderr %s", code, stderr)
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
@@ -787,13 +808,13 @@ func TestRunProjectListAndShow(t *testing.T) {
 	}
 
 	code, stdout, stderr = run("-db", path, "project", "show", "1")
-	want = "name: Lobby\nlead: Ada\nrepo: https://example.test/orke\n"
+	want = "name: Lobby\nlead: Ada\nrepo: https://example.test/orke\nissues: 0\n"
 	if code != 0 || stdout != want {
 		t.Fatalf("show lobby = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
 	}
 
 	code, stdout, stderr = run("-db", path, "project", "show", "2")
-	want = "name: Yard\nlead: \nrepo: \n"
+	want = "name: Yard\nlead: \nrepo: \nissues: 0\n"
 	if code != 0 || stdout != want {
 		t.Fatalf("show yard = %d, stdout %q, want %q, stderr %s", code, stdout, want, stderr)
 	}
@@ -997,7 +1018,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"## How to choose and claim\n" +
 	"\n" +
-	"Run `orke issue list -long` to tell an untouched issue from one with a lease or a log. Then run `orke issue show ID` for every issue that is not Done or Canceled. Read the title, the description, and the log. Pick the issue that most advances the work. There is no queue. There is no block.\n" +
+	"Scan the summary first instead of reading every open issue. Run `orke project show ID` (or `orke issue list -project ID -open -json` or `orke issue list -long`) to see statuses, lease holders, lease expiries, and latest log entries. Then run `orke issue show ID` (or `orke issue show -last N ID` when a log is long) only for the issues relevant to your decision. Pick the issue that most advances the work. There is no queue. There is no block.\n" +
 	"\n" +
 	"The issue must be Ready. Claim it by name. Claiming sets In Progress and holds a lease. The default lease is 15 minutes. `-lease` sets a Go duration from 1 minute to 12 hours. A pause longer than a working session is Waiting, not a lease. Leave Waiting alone. Waiting is paused on a person, a review, or an external step, and another agent must not pick it up.\n" +
 	"\n" +
@@ -1005,7 +1026,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"`orke claim -actor NAME [-lease DURATION] ISSUE` takes the lease. ISSUE is an id, or a title when that title matches one issue. One actor can hold any number of leases.\n" +
 	"\n" +
-	"`orke renew -actor NAME [-lease DURATION] ISSUE` starts the lease from now. The actor must hold the lease. Renew without `-lease` is 15 minutes from now, and that can shorten a longer lease.\n" +
+	"`orke renew -actor NAME [-lease DURATION] [-json] ISSUE [ISSUE...]` starts the lease from now for one or more issues. The actor must hold each lease. Each issue is checked independently; expired leases report that the issue is Ready and must be claimed again, and leases held by someone else name the current holder. Renew without `-lease` is 15 minutes from now, and that can shorten a longer lease.\n" +
 	"\n" +
 	"`orke release -actor NAME ISSUE` clears the lease and returns the issue to Ready. Any actor can release it. When a lease runs out, the issue returns to Ready and the log stays. Expiry appends one line from the actor orke. Expiry does not set Waiting.\n" +
 	"\n" +
@@ -1013,7 +1034,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"Every issue has a log from the moment it is created. Each entry is an actor name, a time, and a Markdown body. The log is the conversation about that work. Any actor can write an entry.\n" +
 	"\n" +
-	"`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry. The body is stored as given. `-body -` reads stdin until EOF. `-body-file PATH` reads the file. Passing `-body` and `-body-file` together is a usage error. A missing file is a usage error and names the path. A log by the actor who holds the lease moves the expiry to 15 minutes from now when that is later. A longer lease is left as it is. A log on Ready or In Progress by an actor who does not hold the lease still writes the entry and prints one warning. A log on Waiting, Backlog, or Done writes the entry and prints no warning.\n" +
+	"`orke log -actor NAME -body MARKDOWN ISSUE` appends one entry and prints a confirmation line stating whether the lease changed. The body is stored as given. `-body -` reads stdin until EOF. `-body-file PATH` reads the file. Passing `-body` and `-body-file` together is a usage error. A missing file is a usage error and names the path. A log by the actor who holds the lease moves the expiry to 15 minutes from now when that is later. A longer lease is left as it is. A log on Ready or In Progress by an actor who does not hold the lease still writes the entry and prints one warning. A log on Waiting, Backlog, or Done writes the entry and prints no warning.\n" +
 	"\n" +
 	"## Done stays Done\n" +
 	"\n" +
@@ -1023,11 +1044,13 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"## Commands\n" +
 	"\n" +
-	"`orke issue create -title T -description D` stores an issue and prints its id. The title is one line and is trimmed. The description is Markdown and is stored as given. `-description -` reads stdin until EOF. `-description-file PATH` reads the file. Passing `-description` and `-description-file` together is a usage error. A missing file is a usage error and names the path. A new issue starts in Backlog.\n" +
+	"Read commands (`issue list`, `issue show`, `project list`, `project show`, and `db`) open the database read-only and never create or modify it.\n" +
 	"\n" +
-	"`orke issue list` prints one line per issue, ordered by id. Each line is the id, the status, and the title, separated by tabs.\n" +
+	"`orke issue create -title T -description D [-project ID]` stores an issue and prints its id. The title is one line and is trimmed. The description is Markdown and is stored as given. `-description -` reads stdin until EOF. `-description-file PATH` reads the file. Passing `-description` and `-description-file` together is a usage error. A missing file is a usage error and names the path. `-project ID` attaches the new issue to an existing project. A new issue starts in Backlog.\n" +
 	"\n" +
-	"`orke issue show ID` prints the id, the status, the title, the description, and the log. When the issue is in a project, the output includes that project id.\n" +
+	"`orke issue list [-long] [-project ID] [-status STATUS] [-open] [-json]` prints one line per issue, ordered by id. By default each line is the id, the status, and the title, separated by tabs. `-long` adds lease actor, lease expiry, and log count. `-project` filters to one project, `-status` filters to one effective status, and `-open` excludes Done and Canceled. `-json` prints one JSON array with each issue's project, lease, log count, and complete latest log entry.\n" +
+	"\n" +
+	"`orke issue show [-last N] [-json] ID` prints the id, the status, the title, the description, and the log. When the issue is in a project, the output includes that project id. `-last N` shows only the last N complete log entries. `-json` prints one JSON object.\n" +
 	"\n" +
 	"`orke issue update [-title T] [-description D] ID` changes the title, the description, or both. The title is one line and is trimmed. The description is stored as given. A description that is blank after trimming is rejected. `-description -` reads stdin until EOF. `-description-file PATH` reads the file. Passing `-description` and `-description-file` together is a usage error. A missing file is a usage error and names the path.\n" +
 	"\n" +
@@ -1035,15 +1058,19 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"`orke project create -name NAME [-lead LEAD] [-repo URL]` stores a project and prints its id. The name is required. The lead and the repository URL are optional. The URL is stored and nothing is read from it.\n" +
 	"\n" +
-	"`orke project list` prints one line per project, ordered by id, with no header. Each line holds the id and the name, separated by a tab. The lead and the repository URL are not on this list.\n" +
+	"`orke project list [-json]` prints one line per project, ordered by id, with no header. Each line holds the id and the name, separated by a tab. The lead and the repository URL are not on this list. `-json` prints one JSON array.\n" +
 	"\n" +
-	"`orke project show ID` prints the name, the lead, and the repository URL. A missing lead or repository URL still prints its line.\n" +
+	"`orke project show [-json] ID` prints the name, the lead, the repository URL, issue counts by status, and one summary line per issue with its lease holder, expiry, and latest log preview. A missing lead or repository URL still prints its line. `-json` prints one JSON object including each issue's complete latest log entry.\n" +
 	"\n" +
 	"`orke project update [-name NAME] [-lead LEAD] [-repo URL] ID` changes the name, the lead, the repository URL, or any of them. The name is one line and is trimmed. An omitted flag leaves that field unchanged. A blank lead or a blank repository URL clears that field. The URL is stored and nothing is read from it.\n" +
 	"\n" +
 	"`orke project delete ID` removes the project. Issues that were in it stay, with no project. Any actor can update or delete a project. The reference is the id.\n" +
 	"\n" +
 	"`orke issue attach -project PROJECT ID` puts the issue in that project. An issue is in at most one project. A later attach moves it.\n" +
+	"\n" +
+	"`orke db [-json]` prints the selected database path, its source, whether it exists, whether it is readable and writable, and its schema version without opening it for writing.\n" +
+	"\n" +
+	"`orke version` (or `orke -version`) prints the installed version and source revision without opening the database.\n" +
 	"\n" +
 	"`orke skill install` writes this guide into each detected host skill directory and into `~/.agents/skills/orke`. A host is Claude, Cursor, Codex, or Copilot, and it is detected when its home directory exists. The command stamps the version and writes a marker. It refuses to replace a directory it did not write. `orke skill check` compares the installed files with this binary. `--agent NAME` selects one host. The shared directory is still written. `--json` prints one JSON array.\n" +
 	"\n" +
@@ -1494,14 +1521,14 @@ func TestRunLease(t *testing.T) {
 	if !leaseNear(start, claimed, 2*time.Hour) {
 		t.Fatalf("2h until %q", stdout)
 	}
-	if code, _, stderr = run("-db", path, "log", "-actor", "Ada", "-body", "working", id); code != 0 || stderr != "" {
-		t.Fatalf("holder log = %d, stderr %q", code, stderr)
+	if code, stdout, stderr = run("-db", path, "log", "-actor", "Ada", "-body", "working", id); code != 0 || stderr != "" || stdout != "logged on issue "+id+" by Ada; lease unchanged until "+claimed+"\n" {
+		t.Fatalf("holder log = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	code, show, stderr := run("-db", path, "issue", "show", id)
 	if code != 0 || !strings.Contains(show, "lease: Ada "+claimed+"\n") {
 		t.Fatalf("show after holder log = %d, stdout %q, stderr %s", code, show, stderr)
 	}
-	if code, stdout, stderr = run("-db", path, "log", "-actor", "Bea", "-body", "    go test ./...\n", id); code != 0 || stdout != "" || stderr != "warning: Bea does not hold the lease\n" {
+	if code, stdout, stderr = run("-db", path, "log", "-actor", "Bea", "-body", "    go test ./...\n", id); code != 0 || stdout != "logged on issue "+id+" by Bea; lease unchanged\n" || stderr != "warning: Bea does not hold the lease\n" {
 		t.Fatalf("non-holder log = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	code, show, stderr = run("-db", path, "issue", "show", id)
@@ -1566,8 +1593,8 @@ func TestRunLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	start = time.Now()
-	if code, _, stderr = run("-db", path, "log", "-actor", "Ada", "-body", "still", id); code != 0 || stderr != "" {
-		t.Fatalf("near log = %d, stderr %q", code, stderr)
+	if code, stdout, stderr = run("-db", path, "log", "-actor", "Ada", "-body", "still", id); code != 0 || stderr != "" || !strings.HasPrefix(stdout, "logged on issue "+id+" by Ada; lease extended until ") || !strings.HasSuffix(stdout, " (15m)\n") {
+		t.Fatalf("near log = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	code, show, stderr = run("-db", path, "issue", "show", id)
 	if code != 0 {
@@ -1690,10 +1717,12 @@ func TestRunLogWarningFollowsStatus(t *testing.T) {
 	for _, tc := range cases {
 		code, stdout, stderr := run("-db", path, "log", "-actor", "Ada", "-body", tc.body, tc.id)
 		wantErr := ""
+		wantOut := "logged on issue " + tc.id + " by Ada\n"
 		if tc.warn {
 			wantErr = "warning: Ada does not hold the lease\n"
+			wantOut = "logged on issue " + tc.id + " by Ada; lease unchanged\n"
 		}
-		if code != 0 || stdout != "" || stderr != wantErr {
+		if code != 0 || stdout != wantOut || stderr != wantErr {
 			t.Fatalf("log %s = %d, stdout %q, stderr %q", tc.body, code, stdout, stderr)
 		}
 		code, show, stderr := run("-db", path, "issue", "show", tc.id)
@@ -1709,7 +1738,7 @@ func TestRunLogBodyFromStdin(t *testing.T) {
 		t.Fatalf("create = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	code, stdout, stderr := runIn("  hello from stdin\n", "-db", path, "log", "-actor", "Ada", "-body", "-", "1")
-	if code != 0 || stdout != "" || stderr != "" {
+	if code != 0 || stdout != "logged on issue 1 by Ada\n" || stderr != "" {
 		t.Fatalf("log = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	code, stdout, stderr = run("-db", path, "issue", "show", "1")
@@ -1727,7 +1756,7 @@ func TestRunLogBodyFromFile(t *testing.T) {
 		t.Fatalf("create = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	code, stdout, stderr := run("-db", path, "log", "-actor", "Ada", "-body-file", body, "1")
-	if code != 0 || stdout != "" || stderr != "" {
+	if code != 0 || stdout != "logged on issue 1 by Ada\n" || stderr != "" {
 		t.Fatalf("log = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	code, stdout, stderr = run("-db", path, "issue", "show", "1")
@@ -1853,5 +1882,263 @@ func TestRunLogRejectsEmptyStdin(t *testing.T) {
 	code, stdout, stderr = run("-db", path, "issue", "show", "1")
 	if code != 0 || stderr != "" || stdout != before {
 		t.Fatalf("show = %d, stdout %q, want %q, stderr %q", code, stdout, before, stderr)
+	}
+}
+
+func TestRunReadOnlyDatabaseAndMissingDB(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.db")
+	for _, tc := range []struct {
+		args     []string
+		wantCode int
+		wantOut  string
+	}{
+		{[]string{"-db", missing, "issue", "list"}, 0, ""},
+		{[]string{"-db", missing, "issue", "list", "-json"}, 0, "[]\n"},
+		{[]string{"-db", missing, "project", "list"}, 0, ""},
+		{[]string{"-db", missing, "project", "list", "-json"}, 0, "[]\n"},
+		{[]string{"-db", missing, "issue", "show", "1"}, 1, ""},
+		{[]string{"-db", missing, "project", "show", "1"}, 1, ""},
+	} {
+		code, stdout, stderr := run(tc.args...)
+		if code != tc.wantCode || stdout != tc.wantOut {
+			t.Fatalf("run(%q) = %d, stdout %q, stderr %q", tc.args, code, stdout, stderr)
+		}
+		if _, err := os.Stat(missing); !os.IsNotExist(err) {
+			t.Fatalf("run(%q) created missing DB", tc.args)
+		}
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "orke.db")
+	if code, _, stderr := run("-db", path, "project", "create", "-name", "Fevi", "-lead", "Ada"); code != 0 {
+		t.Fatalf("project create = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "issue", "create", "-project", "1", "-title", "Search", "-description", "fix search"); code != 0 {
+		t.Fatalf("issue create = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "status", "-actor", "Ada", "-status", "Ready", "1"); code != 0 {
+		t.Fatalf("status = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "claim", "-actor", "Ada", "1"); code != 0 {
+		t.Fatalf("claim = %d, stderr %s", code, stderr)
+	}
+	if code, _, stderr := run("-db", path, "log", "-actor", "Ada", "-body", "first line\nsecond line", "1"); code != 0 {
+		t.Fatalf("log = %d, stderr %s", code, stderr)
+	}
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET lease_until = ? WHERE id = 1`, time.Now().Add(-time.Minute).UTC().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(dir, 0o755)
+		_ = os.Chmod(path, 0o644)
+	})
+
+	code, stdout, stderr := run("-db", path, "issue", "list")
+	if code != 0 || stderr != "" || stdout != "1\tReady\tSearch\n" {
+		t.Fatalf("ro issue list = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "list", "-status", "Ready")
+	if code != 0 || stderr != "" || stdout != "1\tReady\tSearch\n" {
+		t.Fatalf("ro issue list -status Ready = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "1")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "status: Ready\n") || !strings.Contains(stdout, "first line\nsecond line\n") || !strings.Contains(stdout, "lease for Ada expired; returned to Ready\n") {
+		t.Fatalf("ro issue show = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "project", "show", "1")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "issues: 1 (1 Ready)\n") {
+		t.Fatalf("ro project show = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestRunIssueCreateProjectFilterSummaryLastAndJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	if code, _, stderr := run("-db", path, "issue", "create", "-project", "99", "-title", "Orphan", "-description", "desc"); code != 1 || !strings.Contains(stderr, "not found") {
+		t.Fatalf("create missing project = %d, stderr %q", code, stderr)
+	}
+	if code, stdout, _ := run("-db", path, "issue", "list"); code != 0 || stdout != "" {
+		t.Fatalf("orphan created: %q", stdout)
+	}
+
+	if code, stdout, stderr := run("-db", path, "project", "create", "-name", "Fevi", "-lead", "Ada", "-repo", "https://example.test/fevi"); code != 0 || stdout != "1\n" {
+		t.Fatalf("project 1 = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "project", "create", "-name", "Other"); code != 0 || stdout != "2\n" {
+		t.Fatalf("project 2 = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "issue", "create", "-project", "1", "-title", "Search controls", "-description", "fix search"); code != 0 || stdout != "1\n" {
+		t.Fatalf("issue 1 = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "issue", "create", "-project", "1", "-title", "Shipped", "-description", "done"); code != 0 || stdout != "2\n" {
+		t.Fatalf("issue 2 = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run("-db", path, "issue", "create", "-project", "2", "-title", "Unrelated", "-description", "other"); code != 0 || stdout != "3\n" {
+		t.Fatalf("issue 3 = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	run("-db", path, "status", "-actor", "Ada", "-status", "Ready", "1")
+	run("-db", path, "claim", "-actor", "Ada", "1")
+	run("-db", path, "log", "-actor", "Ada", "-body", "step 1", "1")
+	run("-db", path, "log", "-actor", "Ada", "-body", "step 2", "1")
+	run("-db", path, "log", "-actor", "Bea", "-body", "review decision: approve\nwith minor note", "1")
+	run("-db", path, "status", "-actor", "Ada", "-status", "Done", "2")
+
+	// issue list -project 1 -open -json
+	code, stdout, stderr := run("-db", path, "issue", "list", "-project", "1", "-open", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("issue list json = %d, stderr %q", code, stderr)
+	}
+	var listed []issueSummaryJSON
+	if err := json.Unmarshal([]byte(stdout), &listed); err != nil {
+		t.Fatalf("unmarshal list: %v (%q)", err, stdout)
+	}
+	if len(listed) != 1 || listed[0].ID != 1 || listed[0].ProjectID == nil || *listed[0].ProjectID != 1 || listed[0].Lease == nil || listed[0].Lease.Actor != "Ada" || listed[0].LogCount != 3 || listed[0].LatestLog == nil || listed[0].LatestLog.Actor != "Bea" || listed[0].LatestLog.Body != "review decision: approve\nwith minor note" {
+		t.Fatalf("listed = %+v", listed)
+	}
+
+	// project show 1 (text & json)
+	code, stdout, stderr = run("-db", path, "project", "show", "1")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "issues: 2 (1 In Progress, 1 Done)\n") || !strings.Contains(stdout, "1\tIn Progress\tSearch controls\tAda\t") || !strings.Contains(stdout, "Bea: review decision: approve\n") {
+		t.Fatalf("project show = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "project", "show", "--json", "1")
+	if code != 0 || stderr != "" {
+		t.Fatalf("project show json = %d, stderr %q", code, stderr)
+	}
+	var proj projectShowJSON
+	if err := json.Unmarshal([]byte(stdout), &proj); err != nil {
+		t.Fatalf("unmarshal project show: %v (%q)", err, stdout)
+	}
+	if proj.ID != 1 || proj.Name != "Fevi" || proj.Counts[store.InProgress] != 1 || proj.Counts[store.Done] != 1 || len(proj.Issues) != 2 || proj.Issues[0].LatestLog.Body != "review decision: approve\nwith minor note" {
+		t.Fatalf("proj = %+v", proj)
+	}
+
+	// issue show --last 2 (text & json)
+	code, stdout, stderr = run("-db", path, "issue", "show", "--last", "2", "1")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "log (last 2 of 3):\n") || strings.Contains(stdout, "step 1") || !strings.Contains(stdout, "step 2") || !strings.Contains(stdout, "review decision: approve\nwith minor note\n") {
+		t.Fatalf("show --last 2 = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run("-db", path, "issue", "show", "--last", "1", "--json", "1")
+	if code != 0 || stderr != "" {
+		t.Fatalf("show --last 1 --json = %d, stderr %q", code, stderr)
+	}
+	var shown issueShowJSON
+	if err := json.Unmarshal([]byte(stdout), &shown); err != nil {
+		t.Fatalf("unmarshal issue show: %v (%q)", err, stdout)
+	}
+	if shown.LogTotal != 3 || len(shown.Log) != 1 || shown.Log[0].Actor != "Bea" || shown.Log[0].Body != "review decision: approve\nwith minor note" {
+		t.Fatalf("shown = %+v", shown)
+	}
+
+	// Invalid filter combinations exit 2
+	if code, _, _ := run("-db", path, "issue", "list", "-open", "-status", "Ready"); code != 2 {
+		t.Fatalf("-open -status = %d, want 2", code)
+	}
+	if code, _, _ := run("-db", path, "issue", "show", "-last", "-1", "1"); code != 2 {
+		t.Fatalf("-last -1 = %d, want 2", code)
+	}
+}
+
+func TestRunBatchRenewAndErrors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+	for _, title := range []string{"Valid", "Expired", "OtherOwner"} {
+		run("-db", path, "issue", "create", "-title", title, "-description", "body")
+	}
+	for _, id := range []string{"1", "2", "3"} {
+		run("-db", path, "status", "-actor", "Ada", "-status", "Ready", id)
+	}
+	run("-db", path, "claim", "-actor", "Ada", "1")
+	run("-db", path, "claim", "-actor", "Ada", "2")
+	run("-db", path, "claim", "-actor", "Bea", "3")
+
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE issue SET lease_until = ? WHERE id = 2`, time.Now().Add(-time.Minute).UTC().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := run("-db", path, "renew", "-actor", "Ada", "1", "2", "3")
+	if code != 1 {
+		t.Fatalf("batch renew code = %d, want 1 (stdout %q, stderr %q)", code, stdout, stderr)
+	}
+	if !strings.HasPrefix(stdout, "renewed issue 1 as Ada until ") || !strings.HasSuffix(stdout, " (15m)\n") {
+		t.Fatalf("batch renew stdout = %q", stdout)
+	}
+	if !strings.Contains(stderr, "issue 2") || !strings.Contains(stderr, "expired") || !strings.Contains(stderr, "Ready") || !strings.Contains(stderr, "claim") {
+		t.Fatalf("batch renew stderr missing expired explanation: %q", stderr)
+	}
+	if !strings.Contains(stderr, "issue 3") || !strings.Contains(stderr, "held by Bea") {
+		t.Fatalf("batch renew stderr missing holder name: %q", stderr)
+	}
+
+	// JSON batch renew
+	code, stdout, stderr = run("-db", path, "renew", "-actor", "Ada", "--json", "1", "2", "3")
+	if code != 1 || stderr != "" {
+		t.Fatalf("batch renew json = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	var results []renewResultJSON
+	if err := json.Unmarshal([]byte(stdout), &results); err != nil {
+		t.Fatalf("unmarshal renew json: %v (%q)", err, stdout)
+	}
+	if len(results) != 3 || !results[0].OK || results[0].ID != 1 || results[1].OK || results[2].OK || !strings.Contains(results[2].Error, "Bea") {
+		t.Fatalf("renew results = %+v", results)
+	}
+}
+
+func TestRunVersionAndDBDiagnostic(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.db")
+	for _, args := range [][]string{{"version"}, {"-version"}, {"--version"}} {
+		code, stdout, stderr := run(args...)
+		if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "orke ") {
+			t.Fatalf("run(%q) = %d, stdout %q, stderr %q", args, code, stdout, stderr)
+		}
+	}
+
+	code, stdout, stderr := run("-db", missing, "db")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "source: flag\n") || !strings.Contains(stdout, "exists: false\n") {
+		t.Fatalf("db missing = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("orke db created missing file")
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "orke.db")
+	t.Setenv("ORKE_DB", path)
+	run("issue", "create", "-title", "A", "-description", "body")
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
+
+	code, stdout, stderr = run("db", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("db ro json = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	var info dbInfo
+	if err := json.Unmarshal([]byte(stdout), &info); err != nil {
+		t.Fatalf("unmarshal dbInfo: %v (%q)", err, stdout)
+	}
+	if info.Source != "env" || !info.Exists || !info.Readable || info.Writable || info.SchemaVersion == nil || *info.SchemaVersion != 4 {
+		t.Fatalf("dbInfo = %+v", info)
 	}
 }
