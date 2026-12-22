@@ -360,17 +360,34 @@ type ProjectSummary struct {
 	Issues  []IssueSummary
 }
 
+type CreateIssueOptions struct {
+	ProjectID *int64
+	Status    Status
+}
+
 func CreateIssue(ctx context.Context, db *sql.DB, title, description string) (Issue, error) {
-	return CreateIssueInProject(ctx, db, title, description, nil)
+	return CreateIssueWithOptions(ctx, db, title, description, CreateIssueOptions{})
 }
 
 func CreateIssueInProject(ctx context.Context, db *sql.DB, title, description string, projectID *int64) (Issue, error) {
+	return CreateIssueWithOptions(ctx, db, title, description, CreateIssueOptions{ProjectID: projectID})
+}
+
+func CreateIssueWithOptions(ctx context.Context, db *sql.DB, title, description string, opts CreateIssueOptions) (Issue, error) {
 	title, err := issueTitle(title)
 	if err != nil {
 		return Issue{}, err
 	}
 	if err := checkDescription(description); err != nil {
 		return Issue{}, err
+	}
+	status := Backlog
+	if opts.Status != "" {
+		parsed, err := parseStatus(string(opts.Status))
+		if err != nil {
+			return Issue{}, err
+		}
+		status = parsed
 	}
 
 	tx, err := db.BeginTx(ctx, nil)
@@ -380,16 +397,16 @@ func CreateIssueInProject(ctx context.Context, db *sql.DB, title, description st
 	defer tx.Rollback()
 
 	var projectVal sql.NullInt64
-	if projectID != nil {
-		if err := requireRow(ctx, tx, "project", *projectID); err != nil {
+	if opts.ProjectID != nil {
+		if err := requireRow(ctx, tx, "project", *opts.ProjectID); err != nil {
 			return Issue{}, err
 		}
-		projectVal = sql.NullInt64{Int64: *projectID, Valid: true}
+		projectVal = sql.NullInt64{Int64: *opts.ProjectID, Valid: true}
 	}
 
-	issue := Issue{Title: title, Description: description, Status: Backlog}
-	if projectID != nil {
-		pid := *projectID
+	issue := Issue{Title: title, Description: description, Status: status}
+	if opts.ProjectID != nil {
+		pid := *opts.ProjectID
 		issue.ProjectID = &pid
 	}
 	res, err := tx.ExecContext(ctx,
@@ -1117,7 +1134,18 @@ func Claim(ctx context.Context, db *sql.DB, ref, actor string, now time.Time, le
 		return Issue{}, fmt.Errorf("claim issue: %w", err)
 	}
 	if n == 0 {
-		return Issue{}, fmt.Errorf("issue %d %w", id, ErrNotReady)
+		issue, loadErr := loadIssue(ctx, tx, id)
+		if loadErr != nil {
+			return Issue{}, loadErr
+		}
+		if issue.Status == InProgress && issue.Lease != nil {
+			untilStr := issue.Lease.Until.UTC().Format(time.RFC3339Nano)
+			if issue.Lease.Actor == actor {
+				return Issue{}, fmt.Errorf("issue %d is %s, held by %s until %s; renew it instead (%w)", id, issue.Status, issue.Lease.Actor, untilStr, ErrNotReady)
+			}
+			return Issue{}, fmt.Errorf("issue %d is %s, held by %s until %s; release it first to take over (%w)", id, issue.Status, issue.Lease.Actor, untilStr, ErrNotReady)
+		}
+		return Issue{}, fmt.Errorf("issue %d is %s (%w)", id, issue.Status, ErrNotReady)
 	}
 	issue, err := loadIssue(ctx, tx, id)
 	if err != nil {

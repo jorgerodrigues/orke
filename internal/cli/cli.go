@@ -18,13 +18,13 @@ import (
 	"github.com/jorgerodrigues/orke/internal/store"
 )
 
-const usage = `usage: orke [-db path] issue create -title T (-description TEXT | -description-file PATH) [-project ID]
+const usage = `usage: orke [-db path] issue create -title T (-description TEXT | -description-file PATH) [-project ID] [-status STATUS] [-json]
        orke [-db path] issue list [-long] [-project ID] [-status STATUS] [-open] [-json]
        orke [-db path] issue show [-last N] [-json] ID
        orke [-db path] issue update [-title T] [-description TEXT | -description-file PATH] ID
        orke [-db path] issue delete ID
        orke [-db path] issue attach -project PROJECT ID
-       orke [-db path] project create -name NAME [-lead LEAD] [-repo URL]
+       orke [-db path] project create -name NAME [-lead LEAD] [-repo URL] [-json]
        orke [-db path] project list [-json]
        orke [-db path] project show [-json] ID
        orke [-db path] project update [-name NAME] [-lead LEAD] [-repo URL] ID
@@ -37,8 +37,8 @@ const usage = `usage: orke [-db path] issue create -title T (-description TEXT |
        orke [-db path] db [-json]
        orke guide
        orke version
-       orke skill install [--agent NAME] [--json]
-       orke skill check [--agent NAME] [--json]
+       orke skill install [-agent NAME] [-json]
+       orke skill check [-agent NAME] [-json]
 
 Run orke guide for how an agent uses orke.
 `
@@ -167,7 +167,14 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	)
 	switch {
 	case len(rest) >= 2 && rest[0] == "issue":
-		cmd, code, ok = parseIssue(rest[1], rest[2:], stdin, stderr, &sub, dbHelp)
+		switch rest[1] {
+		case "claim", "renew", "release", "log":
+			cmd, code, ok = parseActorCommand(rest[1], rest[2:], stdin, stderr, &sub, dbHelp)
+		case "status":
+			cmd, code, ok = parseStatusCommand(rest[2:], stderr, &sub, dbHelp)
+		default:
+			cmd, code, ok = parseIssue(rest[1], rest[2:], stdin, stderr, &sub, dbHelp)
+		}
 	case len(rest) >= 2 && rest[0] == "project":
 		cmd, code, ok = parseProject(rest[1], rest[2:], stderr, &sub, dbHelp)
 	case len(rest) >= 1 && (rest[0] == "claim" || rest[0] == "renew" || rest[0] == "release" || rest[0] == "log"):
@@ -273,10 +280,12 @@ func parseIssue(name string, args []string, stdin io.Reader, stderr io.Writer, d
 		description := fs.String("description", "", "Markdown description, or - to read stdin")
 		descriptionFile := fs.String("description-file", "", "read the Markdown description from this file")
 		project := fs.Int64("project", 0, "optional project id")
+		statusFlag := fs.String("status", "", "initial status (default Backlog)")
+		asJSON := fs.Bool("json", false, "print JSON")
 		if code, ok := parseArgs(fs, args, 0); !ok {
 			return command{}, code, false
 		}
-		var descriptionSet, descriptionFileSet, projectSet bool
+		var descriptionSet, descriptionFileSet, projectSet, statusSet bool
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
 			case "description":
@@ -285,6 +294,8 @@ func parseIssue(name string, args []string, stdin io.Reader, stderr io.Writer, d
 				descriptionFileSet = true
 			case "project":
 				projectSet = true
+			case "status":
+				statusSet = true
 			}
 		})
 		if projectSet && *project <= 0 {
@@ -292,10 +303,19 @@ func parseIssue(name string, args []string, stdin io.Reader, stderr io.Writer, d
 			fs.Usage()
 			return command{}, 2, false
 		}
-		var projectID *int64
+		var opts store.CreateIssueOptions
 		if projectSet {
 			pid := *project
-			projectID = &pid
+			opts.ProjectID = &pid
+		}
+		if statusSet {
+			parsed, err := store.ParseStatus(*statusFlag)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				fs.Usage()
+				return command{}, 2, false
+			}
+			opts.Status = parsed
 		}
 		text, _, err := readMarkdown("-description", "-description-file", descriptionSet, *description, *descriptionFile, descriptionFileSet, stdin)
 		if err != nil {
@@ -305,9 +325,12 @@ func parseIssue(name string, args []string, stdin io.Reader, stderr io.Writer, d
 		}
 		return command{
 			run: func(ctx context.Context, db *sql.DB) (string, error) {
-				issue, err := store.CreateIssueInProject(ctx, db, *title, text, projectID)
+				issue, err := store.CreateIssueWithOptions(ctx, db, *title, text, opts)
 				if err != nil {
 					return "", err
+				}
+				if *asJSON {
+					return encodeJSON(toIssueShowJSON(issue, 0))
 				}
 				return fmt.Sprintf("%d\n", issue.ID), nil
 			},
@@ -508,6 +531,7 @@ func parseProject(name string, args []string, stderr io.Writer, db *dbFlag, dbHe
 		nameFlag := fs.String("name", "", "project name")
 		lead := fs.String("lead", "", "optional lead")
 		repo := fs.String("repo", "", "optional repository URL")
+		asJSON := fs.Bool("json", false, "print JSON")
 		if code, ok := parseArgs(fs, args, 0); !ok {
 			return command{}, code, false
 		}
@@ -516,6 +540,14 @@ func parseProject(name string, args []string, stderr io.Writer, db *dbFlag, dbHe
 				project, err := store.CreateProject(ctx, db, *nameFlag, *lead, *repo)
 				if err != nil {
 					return "", err
+				}
+				if *asJSON {
+					return encodeJSON(projectJSON{
+						ID:      project.ID,
+						Name:    project.Name,
+						Lead:    project.Lead,
+						RepoURL: project.RepoURL,
+					})
 				}
 				return fmt.Sprintf("%d\n", project.ID), nil
 			},

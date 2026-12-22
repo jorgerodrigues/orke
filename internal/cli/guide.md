@@ -14,7 +14,7 @@ The issue must be Ready. Claim it by name. Claiming sets In Progress and holds a
 
 Write the log as the work goes.
 
-`orke claim -actor NAME [-lease DURATION] ISSUE` takes the lease. ISSUE is an id, or a title when that title matches one issue. One actor can hold any number of leases.
+`orke claim -actor NAME [-lease DURATION] ISSUE` takes the lease. ISSUE is an id, or a title when that title matches one issue. One actor can hold any number of leases. If the issue is not Ready, claim reports its current status, and when In Progress names the lease holder and expiry.
 
 `orke renew -actor NAME [-lease DURATION] [-json] ISSUE [ISSUE...]` starts the lease from now for one or more issues. The actor must hold each lease. Each issue is checked independently; expired leases report that the issue is Ready and must be claimed again, and leases held by someone else name the current holder. Renew without `-lease` is 15 minutes from now, and that can shorten a longer lease.
 
@@ -34,9 +34,9 @@ Statuses are Backlog, Ready, In Progress, Waiting, Done, and Canceled. Any actor
 
 ## Commands
 
-Read commands (`issue list`, `issue show`, `project list`, `project show`, and `db`) open the database read-only and never create or modify it.
+Read commands (`issue list`, `issue show`, `project list`, `project show`, and `db`) open the database read-only and never create or modify it. Flags accept either `-flag` or `--flag`. `claim`, `renew`, `release`, `log`, and `status` also work under `orke issue`.
 
-`orke issue create -title T -description D [-project ID]` stores an issue and prints its id. The title is one line and is trimmed. The description is Markdown and is stored as given. `-description -` reads stdin until EOF. `-description-file PATH` reads the file. Passing `-description` and `-description-file` together is a usage error. A missing file is a usage error and names the path. `-project ID` attaches the new issue to an existing project. A new issue starts in Backlog.
+`orke issue create -title T -description D [-project ID] [-status STATUS] [-json]` stores an issue and prints its id. The title is one line and is trimmed. The description is Markdown and is stored as given. `-description -` reads stdin until EOF. `-description-file PATH` reads the file. Passing `-description` and `-description-file` together is a usage error. A missing file is a usage error and names the path. `-project ID` attaches the new issue to an existing project. A new issue starts in Backlog unless `-status` sets another status. `-json` prints one JSON object.
 
 `orke issue list [-long] [-project ID] [-status STATUS] [-open] [-json]` prints one line per issue, ordered by id. By default each line is the id, the status, and the title, separated by tabs. `-long` adds lease actor, lease expiry, and log count. `-project` filters to one project, `-status` filters to one effective status, and `-open` excludes Done and Canceled. `-json` prints one JSON array with each issue's project, lease, log count, and complete latest log entry.
 
@@ -46,7 +46,7 @@ Read commands (`issue list`, `issue show`, `project list`, `project show`, and `
 
 `orke issue delete ID` removes the issue and its log. Any actor can update or delete an issue. The reference is the id.
 
-`orke project create -name NAME [-lead LEAD] [-repo URL]` stores a project and prints its id. The name is required. The lead and the repository URL are optional. The URL is stored and nothing is read from it.
+`orke project create -name NAME [-lead LEAD] [-repo URL] [-json]` stores a project and prints its id. The name is required. The lead and the repository URL are optional. The URL is stored and nothing is read from it. `-json` prints one JSON object.
 
 `orke project list [-json]` prints one line per project, ordered by id, with no header. Each line holds the id and the name, separated by a tab. The lead and the repository URL are not on this list. `-json` prints one JSON array.
 
@@ -62,7 +62,7 @@ Read commands (`issue list`, `issue show`, `project list`, `project show`, and `
 
 `orke version` (or `orke -version`) prints the installed version and source revision without opening the database.
 
-`orke skill install` writes this guide into each detected host skill directory and into `~/.agents/skills/orke`. A host is Claude, Cursor, Codex, or Copilot, and it is detected when its home directory exists. The command stamps the version and writes a marker. It refuses to replace a directory it did not write. `orke skill check` compares the installed files with this binary. `--agent NAME` selects one host. The shared directory is still written. `--json` prints one JSON array.
+`orke skill install` writes this guide into each detected host skill directory and into `~/.agents/skills/orke`. A host is Claude, Cursor, Codex, or Copilot, and it is detected when its home directory exists. The command stamps the version and writes a marker. It refuses to replace a directory it did not write. `orke skill check` compares the installed files with this binary. `-agent NAME` selects one host. The shared directory is still written. `-json` prints one JSON array.
 
 `-db path` selects the SQLite file. It can come before the command or after it. When `-db` is omitted and `ORKE_DB` is set and not empty, that path is the file. The default file is `orke/orke.db` under the user config directory.
 
