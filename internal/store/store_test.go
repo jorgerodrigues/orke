@@ -1773,6 +1773,68 @@ func TestRenewErrorMessages(t *testing.T) {
 	}
 }
 
+func TestCreateIssueWithOptions(t *testing.T) {
+	db := openTemp(t)
+	project, err := CreateProject(t.Context(), db, "Alpha", "Ada", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := CreateIssueWithOptions(t.Context(), db, "Bad", "body", CreateIssueOptions{Status: Status("Bogus")}); !errors.Is(err, ErrStatus) {
+		t.Fatalf("bad status error = %v, want ErrStatus", err)
+	}
+	if issues, err := ListIssues(t.Context(), db); err != nil || len(issues) != 0 {
+		t.Fatalf("bad status left issues = %+v, err %v", issues, err)
+	}
+
+	created, err := CreateIssueWithOptions(t.Context(), db, "Ready work", "body", CreateIssueOptions{
+		ProjectID: &project.ID,
+		Status:    Ready,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Status != Ready || created.ProjectID == nil || *created.ProjectID != project.ID {
+		t.Fatalf("created = %+v", created)
+	}
+	wantStored(t, db, created)
+}
+
+func TestClaimErrorMessages(t *testing.T) {
+	db := openTemp(t)
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	backlog, err := CreateIssue(t.Context(), db, "Backlog item", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Claim(t.Context(), db, strconv.FormatInt(backlog.ID, 10), "Ada", now, DefaultLease)
+	if !errors.Is(err, ErrNotReady) || !containsAll(err.Error(), "Backlog", "not ready") {
+		t.Fatalf("backlog claim err = %v", err)
+	}
+
+	ready, err := CreateIssueWithOptions(t.Context(), db, "Held item", "body", CreateIssueOptions{Status: Ready})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readyRef := strconv.FormatInt(ready.ID, 10)
+	claimed, err := Claim(t.Context(), db, readyRef, "Ada", now, DefaultLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUntil := claimed.Lease.Until.UTC().Format(time.RFC3339Nano)
+
+	_, err = Claim(t.Context(), db, readyRef, "Bea", now.Add(time.Minute), DefaultLease)
+	if !errors.Is(err, ErrNotReady) || !containsAll(err.Error(), "In Progress", "held by Ada", wantUntil, "release") {
+		t.Fatalf("other actor claim err = %v", err)
+	}
+
+	_, err = Claim(t.Context(), db, readyRef, "Ada", now.Add(time.Minute), DefaultLease)
+	if !errors.Is(err, ErrNotReady) || !containsAll(err.Error(), "In Progress", "held by Ada", wantUntil, "renew") {
+		t.Fatalf("same actor claim err = %v", err)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		found := false

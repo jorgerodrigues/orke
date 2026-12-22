@@ -1024,7 +1024,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"Write the log as the work goes.\n" +
 	"\n" +
-	"`orke claim -actor NAME [-lease DURATION] ISSUE` takes the lease. ISSUE is an id, or a title when that title matches one issue. One actor can hold any number of leases.\n" +
+	"`orke claim -actor NAME [-lease DURATION] ISSUE` takes the lease. ISSUE is an id, or a title when that title matches one issue. One actor can hold any number of leases. If the issue is not Ready, claim reports its current status, and when In Progress names the lease holder and expiry.\n" +
 	"\n" +
 	"`orke renew -actor NAME [-lease DURATION] [-json] ISSUE [ISSUE...]` starts the lease from now for one or more issues. The actor must hold each lease. Each issue is checked independently; expired leases report that the issue is Ready and must be claimed again, and leases held by someone else name the current holder. Renew without `-lease` is 15 minutes from now, and that can shorten a longer lease.\n" +
 	"\n" +
@@ -1044,9 +1044,9 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"## Commands\n" +
 	"\n" +
-	"Read commands (`issue list`, `issue show`, `project list`, `project show`, and `db`) open the database read-only and never create or modify it.\n" +
+	"Read commands (`issue list`, `issue show`, `project list`, `project show`, and `db`) open the database read-only and never create or modify it. Flags accept either `-flag` or `--flag`. `claim`, `renew`, `release`, `log`, and `status` also work under `orke issue`.\n" +
 	"\n" +
-	"`orke issue create -title T -description D [-project ID]` stores an issue and prints its id. The title is one line and is trimmed. The description is Markdown and is stored as given. `-description -` reads stdin until EOF. `-description-file PATH` reads the file. Passing `-description` and `-description-file` together is a usage error. A missing file is a usage error and names the path. `-project ID` attaches the new issue to an existing project. A new issue starts in Backlog.\n" +
+	"`orke issue create -title T -description D [-project ID] [-status STATUS] [-json]` stores an issue and prints its id. The title is one line and is trimmed. The description is Markdown and is stored as given. `-description -` reads stdin until EOF. `-description-file PATH` reads the file. Passing `-description` and `-description-file` together is a usage error. A missing file is a usage error and names the path. `-project ID` attaches the new issue to an existing project. A new issue starts in Backlog unless `-status` sets another status. `-json` prints one JSON object.\n" +
 	"\n" +
 	"`orke issue list [-long] [-project ID] [-status STATUS] [-open] [-json]` prints one line per issue, ordered by id. By default each line is the id, the status, and the title, separated by tabs. `-long` adds lease actor, lease expiry, and log count. `-project` filters to one project, `-status` filters to one effective status, and `-open` excludes Done and Canceled. `-json` prints one JSON array with each issue's project, lease, log count, and complete latest log entry.\n" +
 	"\n" +
@@ -1056,7 +1056,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"`orke issue delete ID` removes the issue and its log. Any actor can update or delete an issue. The reference is the id.\n" +
 	"\n" +
-	"`orke project create -name NAME [-lead LEAD] [-repo URL]` stores a project and prints its id. The name is required. The lead and the repository URL are optional. The URL is stored and nothing is read from it.\n" +
+	"`orke project create -name NAME [-lead LEAD] [-repo URL] [-json]` stores a project and prints its id. The name is required. The lead and the repository URL are optional. The URL is stored and nothing is read from it. `-json` prints one JSON object.\n" +
 	"\n" +
 	"`orke project list [-json]` prints one line per project, ordered by id, with no header. Each line holds the id and the name, separated by a tab. The lead and the repository URL are not on this list. `-json` prints one JSON array.\n" +
 	"\n" +
@@ -1072,7 +1072,7 @@ const wantGuide = "# orke\n" +
 	"\n" +
 	"`orke version` (or `orke -version`) prints the installed version and source revision without opening the database.\n" +
 	"\n" +
-	"`orke skill install` writes this guide into each detected host skill directory and into `~/.agents/skills/orke`. A host is Claude, Cursor, Codex, or Copilot, and it is detected when its home directory exists. The command stamps the version and writes a marker. It refuses to replace a directory it did not write. `orke skill check` compares the installed files with this binary. `--agent NAME` selects one host. The shared directory is still written. `--json` prints one JSON array.\n" +
+	"`orke skill install` writes this guide into each detected host skill directory and into `~/.agents/skills/orke`. A host is Claude, Cursor, Codex, or Copilot, and it is detected when its home directory exists. The command stamps the version and writes a marker. It refuses to replace a directory it did not write. `orke skill check` compares the installed files with this binary. `-agent NAME` selects one host. The shared directory is still written. `-json` prints one JSON array.\n" +
 	"\n" +
 	"`-db path` selects the SQLite file. It can come before the command or after it. When `-db` is omitted and `ORKE_DB` is set and not empty, that path is the file. The default file is `orke/orke.db` under the user config directory.\n" +
 	"\n" +
@@ -1462,7 +1462,7 @@ func TestRunSkillUsageWritesNothing(t *testing.T) {
 		want string
 	}{
 		{"unknown agent", []string{"skill", "install", "--agent", "nope"}, `unknown agent "nope"`},
-		{"no subcommand", []string{"skill"}, "orke skill install [--agent NAME] [--json]"},
+		{"no subcommand", []string{"skill"}, "orke skill install [-agent NAME] [-json]"},
 		{"unknown subcommand", []string{"skill", "remove"}, `unknown command "skill remove"`},
 		{"extra argument", []string{"skill", "install", "extra"}, `unexpected argument "extra"`},
 	}
@@ -2140,5 +2140,86 @@ func TestRunVersionAndDBDiagnostic(t *testing.T) {
 	}
 	if info.Source != "env" || !info.Exists || !info.Readable || info.Writable || info.SchemaVersion == nil || *info.SchemaVersion != 4 {
 		t.Fatalf("dbInfo = %+v", info)
+	}
+}
+
+func TestRunCreateStatusJSONAndAliases(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orke.db")
+
+	// Invalid -status on issue create exits 2 without creating the DB.
+	code, stdout, stderr := run("-db", path, "issue", "create", "-title", "Bad", "-description", "body", "-status", "Bogus")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "unknown status") {
+		t.Fatalf("bad status create = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("bad status create created db: %v", err)
+	}
+
+	// project create -json
+	code, stdout, stderr = run("-db", path, "project", "create", "--name", "Orke", "--lead", "Ada", "--repo", "https://example.test/orke", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("project create json = %d, stderr %q", code, stderr)
+	}
+	var proj projectJSON
+	if err := json.Unmarshal([]byte(stdout), &proj); err != nil {
+		t.Fatalf("unmarshal project create: %v (%q)", err, stdout)
+	}
+	if proj.ID != 1 || proj.Name != "Orke" || proj.Lead != "Ada" || proj.RepoURL != "https://example.test/orke" {
+		t.Fatalf("proj = %+v", proj)
+	}
+
+	// issue create -project 1 -status Ready -json
+	code, stdout, stderr = run("-db", path, "issue", "create", "--project", "1", "--status", "Ready", "--title", "One-shot", "--description", "ready immediately", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("issue create json = %d, stderr %q", code, stderr)
+	}
+	var created issueShowJSON
+	if err := json.Unmarshal([]byte(stdout), &created); err != nil {
+		t.Fatalf("unmarshal issue create: %v (%q)", err, stdout)
+	}
+	if created.ID != 1 || created.Title != "One-shot" || created.Status != store.Ready || created.ProjectID == nil || *created.ProjectID != 1 || created.Description != "ready immediately" || created.LogTotal != 0 || len(created.Log) != 0 {
+		t.Fatalf("created = %+v", created)
+	}
+
+	// Aliases under `orke issue`: claim, renew, log, release, status
+	code, stdout, stderr = run("issue", "claim", "-db", path, "--actor", "Ada", "1")
+	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "claimed issue 1 as Ada until ") {
+		t.Fatalf("issue claim = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	// Second actor claiming In Progress sees holder, expiry, and release hint.
+	code, stdout, stderr = run("-db", path, "claim", "-actor", "Bea", "1")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "In Progress") || !strings.Contains(stderr, "held by Ada") || !strings.Contains(stderr, "release") {
+		t.Fatalf("conflict claim = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	// Same actor claiming In Progress sees renew hint.
+	code, stdout, stderr = run("-db", path, "claim", "-actor", "Ada", "1")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "held by Ada") || !strings.Contains(stderr, "renew") {
+		t.Fatalf("self claim = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = run("-db", path, "issue", "renew", "--actor", "Ada", "1")
+	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "renewed issue 1 as Ada until ") {
+		t.Fatalf("issue renew = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = run("-db", path, "issue", "log", "--actor", "Ada", "--body", "via alias", "1")
+	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "logged on issue 1 by Ada;") {
+		t.Fatalf("issue log = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = run("-db", path, "issue", "release", "--actor", "Coordinator", "1")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("issue release = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = run("-db", path, "issue", "status", "--actor", "Coordinator", "--status", "Done", "1")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("issue status = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = run("-db", path, "issue", "show", "1")
+	if code != 0 || !strings.Contains(stdout, "status: Done\n") || !strings.Contains(stdout, "via alias\n") {
+		t.Fatalf("show after aliases = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
